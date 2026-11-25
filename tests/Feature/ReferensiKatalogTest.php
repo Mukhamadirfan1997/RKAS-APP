@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\KatalogMeta;
 use App\Models\KodeBarang;
 use App\Models\MasterKodeRekening;
 use App\Models\MasterProgram;
@@ -428,5 +429,54 @@ class ReferensiKatalogTest extends TestCase
         $this->assertSame('OK', $item->kontrol, 'Harga tepat pada batas atas SSH masih dinilai OK.');
         $this->assertSame(46200.0, (float) $item->tahap1, 'Januari termasuk Tahap I.');
         $this->assertSame('EKSEMPLAR', $item->satuan);
+    }
+
+    public function test_impor_menyelaraskan_jumlah_barang_pada_meta_katalog(): void
+    {
+        $meta = KatalogMeta::create([
+            'versi' => '2026.01',
+            'tanggal_update' => now()->subMonth(),
+            'jumlah_barang' => DB::table('kode_barang')->count(),
+            'checksum' => null,
+            'source_file' => 'initial',
+        ]);
+
+        $this->assertSame(
+            DB::table('kode_barang')->count(),
+            (int) $meta->fresh()->jumlah_barang,
+            'Prasyarat: meta sama dengan katalog sebelum impor.'
+        );
+
+        $path = $this->berkasFixture([
+            ['id' => 'UJI-META-1', 'nama' => 'KERTAS HVS META A4', 'satuan' => 'RIM', 'harga' => 55000, 'harga_min' => null, 'harga_max' => 60000, 'kode_rekening' => '5.1.02.01.01.0026', 'kategori' => 'UJI'],
+            ['id' => 'UJI-META-2', 'nama' => 'PULPEN META HITAM', 'satuan' => 'BUAH', 'harga' => 4000, 'harga_min' => null, 'harga_max' => 5000, 'kode_rekening' => '5.1.02.01.01.0026', 'kategori' => 'UJI'],
+        ]);
+
+        app(ReferensiKatalogImporter::class)->jalankan(false, $path);
+
+        $jumlahNyata = DB::table('kode_barang')->count();
+
+        $this->assertSame($jumlahNyata, (int) $meta->fresh()->jumlah_barang,
+            'Impor katalog harus memperbarui jumlah_barang pada katalog_meta.');
+    }
+
+    public function test_uji_coba_tidak_mengubah_angka_meta_katalog(): void
+    {
+        $meta = KatalogMeta::create([
+            'versi' => '2026.01',
+            'tanggal_update' => now()->subMonth(),
+            'jumlah_barang' => 123,
+            'checksum' => null,
+            'source_file' => 'initial',
+        ]);
+
+        $path = $this->berkasFixture([
+            ['id' => 'UJI-CUBA-1', 'nama' => 'MAP PLASTIK UJI COBA', 'satuan' => 'BUAH', 'harga' => 3000, 'harga_min' => null, 'harga_max' => 4000, 'kode_rekening' => '5.1.02.01.01.0026', 'kategori' => 'UJI'],
+        ]);
+
+        app(ReferensiKatalogImporter::class)->jalankan(true, $path);
+
+        $this->assertSame(123, (int) $meta->fresh()->jumlah_barang,
+            'Mode uji coba tidak menulis apa pun, termasuk angka meta.');
     }
 }

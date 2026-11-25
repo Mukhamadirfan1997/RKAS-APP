@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\KatalogMeta;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -198,6 +199,11 @@ class ReferensiKatalogImporter
 
         if (! $ujiCoba && $baru !== []) {
             DB::table('kode_barang')->insert($baru);
+        }
+
+        // Angka "jumlah barang" di halaman Katalog ikut katalog nyata.
+        if (! $ujiCoba) {
+            KatalogMeta::sinkronkanJumlah();
         }
 
         return $hasil;
