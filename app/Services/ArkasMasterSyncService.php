@@ -1,0 +1,522 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\AuditLog;
+use App\Models\KodeBarang;
+use App\Models\MasterKodeRekening;
+use App\Models\MasterProgram;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+class ArkasMasterSyncService
+{
+    public const SNAPSHOT = 'app/arkas-snapshot.sqlite';
+
+    public const SUMBER_DANA_DEFAULT = 1; // BOS Reguler
+
+    public function snapshotPath(): string
+    {
+        $configured = config('database.connections.arkas.database');
+        if (is_string($configured) && $configured !== '' && $configured !== ':memory:') {
+            return $configured;
+        }
+
+        return storage_path(self::SNAPSHOT);
+    }
+
+    public function snapshotAda(): bool
+    {
+        return is_file($this->snapshotPath());
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function status(int $sumberDanaId = self::SUMBER_DANA_DEFAULT): array
+    {
+        $path = $this->snapshotPath();
+        $ada = is_file($path);
+
+        $status = [
+            'snapshot_ada' => $ada,
+            'snapshot_size' => $ada ? filesize($path) : 0,
+            'snapshot_mtime' => $ada ? filemtime($path) : null,
+            'tahun_aktif_karsa' => $this->tahunAktifKarsa(),
+            'sumber_dana_id' => $sumberDanaId,
+            'tahun_tersedia' => [],
+            'tahun_referensi_terdeteksi' => null,
+            'ringkasan_sumber' => [],
+            'error' => null,
+        ];
+
+        if (! $ada) {
+            return $status;
+        }
+
+        try {
+            $this->assertSnapshotReadable();
+            $status['tahun_tersedia'] = $this->tahunTersedia($sumberDanaId);
+            $status['tahun_referensi_terdeteksi'] = $this->tahunReferensiTerdeteksi($sumberDanaId);
+            $tahun = $status['tahun_referensi_terdeteksi'];
+            if ($tahun) {
+                $status['ringkasan_sumber'] = $this->ringkasanSumber($tahun, $sumberDanaId);
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Gagal membaca status snapshot ARKAS', ['error' => $e->getMessage()]);
+            $status['error'] = 'Snapshot ARKAS tidak dapat dibaca. Pastikan snapshot dibuat ulang dari aplikasi ARKAS.';
+        }
+
+        return $status;
+    }
+
+    public function tahunAktifKarsa(): ?int
+    {
+        $tahun = DB::table('tahun_anggaran')->where('is_active', true)->value('tahun');
+        if ($tahun) {
+            return (int) $tahun;
+        }
+        $tahun = DB::table('tahun_anggaran')->orderByDesc('tahun')->value('tahun');
+
+        return $tahun ? (int) $tahun : null;
+    }
+
+    /**
+     * @return array<int, int>
+     */
+    public function tahunTersedia(int $sumberDanaId = self::SUMBER_DANA_DEFAULT): array
+    {
+        $tahun = collect();
+
+        foreach (['ref_kode', 'ref_rekening', 'ref_acuan_barang'] as $table) {
+            if (! $this->arkasHasTable($table)) {
+                continue;
+            }
+            $q = DB::connection('arkas')->table($table)->select('tahun')->distinct();
+            if ($table === 'ref_kode') {
+                $q->where('sumber_dana_id', $sumberDanaId);
+            }
+            $tahun = $tahun->merge($q->pluck('tahun')->map(fn ($v) => (int) $v));
+        }
+
+        return $tahun->filter(fn ($t) => $t > 2000)->unique()->sortDesc()->values()->all();
+    }
+
+    public function tahunReferensiTerdeteksi(int $sumberDanaId = self::SUMBER_DANA_DEFAULT): ?int
+    {
+        $tersedia = $this->tahunTersedia($sumberDanaId);
+
+        return $tersedia[0] ?? null;
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    public function ringkasanSumber(int $tahun, int $sumberDanaId = self::SUMBER_DANA_DEFAULT): array
+    {
+        $ringkas = ['program' => 0, 'rekening' => 0, 'barang' => 0];
+        $bentuk = $this->bentukPendidikanId();
+
+        if ($this->arkasHasTable('ref_kode')) {
+            $q = DB::connection('arkas')->table('ref_kode')
+                ->where('tahun', $tahun)
+                ->where('sumber_dana_id', $sumberDanaId)
+                ->where('id_level_kode', 3)
+                ->where(function ($q) {
+                    $q->whereNull('expired_date')->orWhere('expired_date', '')->orWhere('expired_date', '0000-00-00 00:00:00.000');
+                });
+            if ($bentuk) {
+                $q->where('bentuk_pendidikan_id', $bentuk);
+            }
+            $ringkas['program'] = (int) $q->count();
+        }
+        if ($this->arkasHasTable('ref_rekening')) {
+            $ringkas['rekening'] = (int) DB::connection('arkas')->table('ref_rekening')
+                ->where('tahun', $tahun)
+                ->count();
+        }
+        if ($this->arkasHasTable('ref_acuan_barang')) {
+            $ringkas['barang'] = (int) DB::connection('arkas')->table('ref_acuan_barang')
+                ->where('tahun', $tahun)
+                ->whereNotNull('id_barang')
+                ->where('id_barang', '<>', '')
+                ->count();
+        }
+
+        return $ringkas;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function pratinjau(int $tahun, int $sumberDanaId = self::SUMBER_DANA_DEFAULT): array
+    {
+        $this->assertSnapshotReadable();
+
+        $tahunAktif = $this->tahunAktifKarsa();
+        $tahunTerdeteksi = $this->tahunReferensiTerdeteksi($sumberDanaId);
+        $ringkasan = $this->ringkasanSumber($tahun, $sumberDanaId);
+
+        $butuhKonfirmasi = $tahunAktif !== null && $tahun !== $tahunAktif;
+        $lebihBaru = $tahunTerdeteksi !== null && $tahunAktif !== null && $tahunTerdeteksi > $tahunAktif;
+
+        return [
+            'snapshot_ada' => true,
+            'snapshot_mtime' => @filemtime($this->snapshotPath()) ?: null,
+            'tahun_aktif_karsa' => $tahunAktif,
+            'tahun_referensi_terpilih' => $tahun,
+            'tahun_referensi_terdeteksi' => $tahunTerdeteksi,
+            'sumber_dana_id' => $sumberDanaId,
+            'butuh_konfirmasi_tahun' => $butuhKonfirmasi,
+            'referensi_lebih_baru' => $lebihBaru,
+            'ringkasan_sumber' => $ringkasan,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function sinkronkan(int $tahun, int $sumberDanaId = self::SUMBER_DANA_DEFAULT, bool $konfirmasiTahun = false): array
+    {
+        $this->assertSnapshotReadable();
+
+        $tahunAktif = $this->tahunAktifKarsa();
+        $tahunTerdeteksi = $this->tahunReferensiTerdeteksi($sumberDanaId);
+
+        if ($tahunAktif !== null && $tahun !== $tahunAktif && ! $konfirmasiTahun) {
+            throw new \RuntimeException(
+                "Referensi ARKAS tahun {$tahun} berbeda dengan Tahun Anggaran aktif KARSA ({$tahunAktif}). ".
+                'Periksa/aktifkan Tahun Anggaran yang sesuai, lalu centang konfirmasi jika tetap ingin menerapkan referensi tahun ini.'
+            );
+        }
+
+        $mulai = microtime(true);
+        $hasil = [
+            'tahun_referensi' => $tahun,
+            'tahun_aktif_karsa' => $tahunAktif,
+            'tahun_referensi_terdeteksi' => $tahunTerdeteksi,
+            'sumber_dana_id' => $sumberDanaId,
+            'program' => ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0],
+            'rekening' => ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0],
+            'barang' => ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0, 'dilewati_tanpa_id' => 0],
+        ];
+
+        DB::connection()->transaction(function () use ($tahun, $sumberDanaId, &$hasil) {
+            $hasil['program'] = $this->sinkronProgram($tahun, $sumberDanaId);
+            $hasil['rekening'] = $this->sinkronRekening($tahun);
+            $hasil['barang'] = $this->sinkronBarang($tahun);
+        });
+
+        $hasil['durasi_detik'] = round(microtime(true) - $mulai, 2);
+
+        AuditLog::create([
+            'user_id' => auth()->id(),
+            'action' => 'arkas.sinkron',
+            'auditable_type' => 'arkas_master',
+            'auditable_id' => 0,
+            'old_values' => ['tahun_aktif_karsa' => $tahunAktif],
+            'new_values' => $hasil,
+        ]);
+
+        return $hasil;
+    }
+
+    /**
+     * @return array{baru:int,diperbarui:int,tidak_berubah:int}
+     */
+    private function sinkronProgram(int $tahun, int $sumberDanaId): array
+    {
+        $stat = ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0];
+        if (! $this->arkasHasTable('ref_kode')) {
+            return $stat;
+        }
+
+        $bentuk = $this->bentukPendidikanId();
+
+        $query = DB::connection('arkas')->table('ref_kode as k')
+            ->leftJoin('ref_kode as p', function ($j) {
+                $j->on('p.id_ref_kode', '=', 'k.parent_kode')
+                    ->on('p.tahun', '=', 'k.tahun')
+                    ->on('p.sumber_dana_id', '=', 'k.sumber_dana_id')
+                    ->on('p.bentuk_pendidikan_id', '=', 'k.bentuk_pendidikan_id');
+            })
+            ->leftJoin('ref_kode as g', function ($j) {
+                $j->on('g.id_ref_kode', '=', 'p.parent_kode')
+                    ->on('g.tahun', '=', 'k.tahun')
+                    ->on('g.sumber_dana_id', '=', 'k.sumber_dana_id')
+                    ->on('g.bentuk_pendidikan_id', '=', 'k.bentuk_pendidikan_id');
+            })
+            ->where('k.tahun', $tahun)
+            ->where('k.sumber_dana_id', $sumberDanaId)
+            ->where('k.id_level_kode', 3)
+            ->where(function ($q) {
+                $q->whereNull('k.expired_date')->orWhere('k.expired_date', '')->orWhere('k.expired_date', '0000-00-00 00:00:00.000');
+            });
+
+        // Sama seperti ringkasanSumber/pratinjau: hanya jenjang sekolah ini,
+        // agar jumlah pratinjau dan hasil sinkron selalu konsisten.
+        if ($bentuk) {
+            $query->where('k.bentuk_pendidikan_id', $bentuk);
+        }
+
+        $rows = $query->get([
+            'k.id_kode', 'k.uraian_kode',
+            'p.uraian_kode as sub_program',
+            'g.uraian_kode as program',
+        ]);
+
+        foreach ($rows as $row) {
+            $kode = $this->normalKode($row->id_kode ?? '');
+            $nama = $this->normalTeks($row->uraian_kode ?? '');
+            if ($kode === '' || $nama === '') {
+                continue;
+            }
+
+            $payload = [
+                'kode' => $kode,
+                'nama' => $nama,
+                'program' => $this->normalTeks($row->program ?? ''),
+                'sub_program' => $this->normalTeks($row->sub_program ?? ''),
+                'standar_snp' => $this->normalTeks($row->program ?? ''),
+                'level' => 4,
+            ];
+
+            $existing = MasterProgram::where('kode', $kode)->first();
+            if (! $existing) {
+                MasterProgram::create($payload);
+                $stat['baru']++;
+
+                continue;
+            }
+
+            $dirty = false;
+            foreach (['nama', 'program', 'sub_program', 'standar_snp', 'level'] as $field) {
+                $old = $field === 'level' ? (int) $existing->{$field} : (string) ($existing->{$field} ?? '');
+                $new = $field === 'level' ? (int) $payload[$field] : (string) ($payload[$field] ?? '');
+                if ($old !== $new) {
+                    $existing->{$field} = $payload[$field];
+                    $dirty = true;
+                }
+            }
+            if ($dirty) {
+                $existing->save();
+                $stat['diperbarui']++;
+            } else {
+                $stat['tidak_berubah']++;
+            }
+        }
+
+        return $stat;
+    }
+
+    /**
+     * @return array{baru:int,diperbarui:int,tidak_berubah:int}
+     */
+    private function sinkronRekening(int $tahun): array
+    {
+        $stat = ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0];
+        if (! $this->arkasHasTable('ref_rekening')) {
+            return $stat;
+        }
+
+        $resolver = app(JenisBelanjaResolver::class);
+        $jenisMap = DB::table('jenis_belanja')->pluck('id', 'nama')->all();
+
+        DB::connection('arkas')->table('ref_rekening')
+            ->where('tahun', $tahun)
+            ->orderBy('kode_rekening')
+            ->chunk(500, function ($rows) use (&$stat, $resolver, $jenisMap) {
+                foreach ($rows as $row) {
+                    $kode = $this->normalKode($row->kode_rekening ?? '');
+                    $nama = $this->normalTeks($row->rekening ?? '');
+                    if ($kode === '' || $nama === '') {
+                        continue;
+                    }
+
+                    $namaJenis = $resolver->namaRekening($kode);
+                    $jenisId = $jenisMap[$namaJenis] ?? null;
+                    $kategori = $resolver->legacyKategori($namaJenis);
+
+                    $existing = MasterKodeRekening::where('kode', $kode)->first();
+                    if (! $existing) {
+                        MasterKodeRekening::create([
+                            'kode' => $kode,
+                            'nama' => $nama,
+                            'kategori_belanja' => $kategori,
+                            'jenis_belanja_id' => $jenisId,
+                        ]);
+                        $stat['baru']++;
+
+                        continue;
+                    }
+
+                    $dirty = false;
+                    foreach (['nama' => $nama, 'kategori_belanja' => $kategori, 'jenis_belanja_id' => $jenisId] as $field => $value) {
+                        $old = $existing->{$field};
+                        if ($field === 'jenis_belanja_id') {
+                            $old = $old === null ? null : (int) $old;
+                            $value = $value === null ? null : (int) $value;
+                        } else {
+                            $old = (string) ($old ?? '');
+                            $value = (string) ($value ?? '');
+                        }
+                        if ($old !== $value) {
+                            $existing->{$field} = $value;
+                            $dirty = true;
+                        }
+                    }
+                    if ($dirty) {
+                        $existing->save();
+                        $stat['diperbarui']++;
+                    } else {
+                        $stat['tidak_berubah']++;
+                    }
+                }
+            });
+
+        return $stat;
+    }
+
+    /**
+     * @return array{baru:int,diperbarui:int,tidak_berubah:int,dilewati_tanpa_id:int}
+     */
+    private function sinkronBarang(int $tahun): array
+    {
+        $stat = ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0, 'dilewati_tanpa_id' => 0];
+        if (! $this->arkasHasTable('ref_acuan_barang')) {
+            return $stat;
+        }
+
+        DB::connection('arkas')->table('ref_acuan_barang')
+            ->where('tahun', $tahun)
+            ->whereNotNull('id_barang')
+            ->where('id_barang', '<>', '')
+            ->orderBy('id_barang')
+            ->chunk(1000, function ($rows) use (&$stat) {
+                foreach ($rows as $row) {
+                    $idBarang = trim((string) ($row->id_barang ?? ''));
+                    $nama = $this->normalTeks($row->nama_barang ?? '');
+                    if ($idBarang === '' || $nama === '') {
+                        continue;
+                    }
+
+                    $payload = [
+                        'id_barang_arkas' => $idBarang,
+                        'kode' => $idBarang,
+                        'kode_rekening' => $this->normalKode($row->kode_rekening ?? ''),
+                        'nama' => $nama,
+                        'satuan_default' => $this->normalTeks($row->satuan ?? ''),
+                        'harga_acuan' => $this->normalUang($row->harga_barang ?? 0),
+                        'harga_min' => $this->normalUang($row->batas_bawah ?? 0),
+                        'harga_max' => $this->normalUang($row->batas_atas ?? 0),
+                        'kode_belanja' => trim((string) ($row->kode_belanja ?? '')),
+                        'kategori' => trim((string) ($row->kategori_id ?? '')),
+                        'sumber' => 'arkas',
+                    ];
+
+                    $existing = KodeBarang::where('id_barang_arkas', $idBarang)->first();
+                    if (! $existing) {
+                        KodeBarang::create($payload);
+                        $stat['baru']++;
+
+                        continue;
+                    }
+
+                    $dirty = false;
+                    foreach ($payload as $field => $value) {
+                        if ($field === 'id_barang_arkas') {
+                            continue;
+                        }
+                        $old = $existing->{$field};
+                        if (in_array($field, ['harga_acuan', 'harga_min', 'harga_max'], true)) {
+                            $old = (float) $old;
+                            $value = (float) $value;
+                        } else {
+                            $old = (string) ($old ?? '');
+                            $value = (string) ($value ?? '');
+                        }
+                        if ($old !== $value) {
+                            $existing->{$field} = $payload[$field];
+                            $dirty = true;
+                        }
+                    }
+                    if ($dirty) {
+                        $existing->save();
+                        $stat['diperbarui']++;
+                    } else {
+                        $stat['tidak_berubah']++;
+                    }
+                }
+            });
+
+        // Barang tanpa ID ARKAS (custom sekolah & referensi Dinas) tidak
+        // pernah disentuh: hanya baris ber-ID ARKAS yang dicocokkan.
+        $stat['dilewati_tanpa_id'] = (int) KodeBarang::whereNull('id_barang_arkas')
+            ->orWhere('id_barang_arkas', '')
+            ->count();
+
+        return $stat;
+    }
+
+    private function assertSnapshotReadable(): void
+    {
+        if (! $this->snapshotAda()) {
+            throw new \RuntimeException('Snapshot ARKAS belum tersedia. Buat snapshot dari ARKAS terlebih dahulu.');
+        }
+
+        DB::connection('arkas')->getPdo();
+        DB::connection('arkas')->select('SELECT name FROM sqlite_master LIMIT 1');
+    }
+
+    private function arkasHasTable(string $table): bool
+    {
+        try {
+            $row = DB::connection('arkas')->select("SELECT name FROM sqlite_master WHERE type='table' AND name = ? LIMIT 1", [$table]);
+
+            return ! empty($row);
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    private function normalKode(mixed $value): string
+    {
+        $kode = trim((string) $value);
+        $kode = preg_replace('/\.+$/', '', $kode) ?? $kode;
+
+        return trim($kode);
+    }
+
+    private function normalTeks(mixed $value): string
+    {
+        $text = trim((string) $value);
+        $text = preg_replace('/\s+/u', ' ', $text) ?? $text;
+
+        return $text;
+    }
+
+    private function normalUang(mixed $value): float
+    {
+        if ($value === null || $value === '') {
+            return 0.0;
+        }
+
+        return (float) $value;
+    }
+
+    private function bentukPendidikanId(): ?int
+    {
+        try {
+            $row = DB::connection('arkas')->select('SELECT bentuk_pendidikan_id FROM mst_sekolah LIMIT 1');
+            if (! empty($row) && isset($row[0]->bentuk_pendidikan_id)) {
+                $id = (int) $row[0]->bentuk_pendidikan_id;
+
+                return $id > 0 ? $id : null;
+            }
+        } catch (\Throwable $e) {
+            // fallback: tanpa filter bentuk
+        }
+
+        return null;
+    }
+}

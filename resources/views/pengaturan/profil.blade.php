@@ -20,6 +20,18 @@
         </a>
     </div>
     @include('pengaturan._nav')
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <a href="{{ route('pengaturan.katalog') }}" class="card p-4 hover:border-blue-300 dark:hover:border-blue-500/40 transition-colors">
+            <div class="text-sm font-bold text-slate-800 dark:text-slate-100">Update Katalog Barang</div>
+            <div class="text-xs text-slate-500 dark:text-slate-400 mt-1">Perbarui katalog barang dari paket resmi (ZIP/online). Tidak menghapus barang custom sekolah.</div>
+        </a>
+        <a href="{{ route('pengaturan.arkas') }}" class="card p-4 hover:border-emerald-300 dark:hover:border-emerald-500/40 transition-colors">
+            <div class="text-sm font-bold text-slate-800 dark:text-slate-100">Sinkronisasi Master dari ARKAS</div>
+            <div class="text-xs text-slate-500 dark:text-slate-400 mt-1">Ambil referensi program/rekening/barang terbaru dari ARKAS terpasang. Hanya menambah/memperbarui, tidak mengubah RKAS sekolah.</div>
+        </a>
+    </div>
+
     <div class="card overflow-hidden">
         <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700/60">
             <h2 class="text-sm font-bold text-slate-700 dark:text-slate-200">Profil Sekolah</h2>

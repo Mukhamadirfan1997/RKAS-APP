@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AktivasiController;
+use App\Http\Controllers\ArkasSyncController;
 use App\Http\Controllers\AuditLogController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\BackupController;
@@ -89,6 +90,12 @@ Route::middleware('auth')->group(function () {
     Route::post('/pengaturan/katalog/update', [KatalogUpdateController::class, 'update'])->middleware('cek.lisensi')->name('pengaturan.katalog.update');
     Route::get('/pengaturan/katalog/cek-terbaru', [KatalogUpdateController::class, 'cekTerbaru'])->name('pengaturan.katalog.cek');
     Route::post('/pengaturan/katalog/unduh-terbaru', [KatalogUpdateController::class, 'unduhTerbaru'])->middleware('cek.lisensi')->name('pengaturan.katalog.unduh');
+
+    // Sinkronisasi master dari ARKAS (snapshot lokal, read-only)
+    Route::get('/pengaturan/arkas', [ArkasSyncController::class, 'index'])->name('pengaturan.arkas');
+    Route::get('/pengaturan/arkas/status', [ArkasSyncController::class, 'status'])->name('pengaturan.arkas.status');
+    Route::post('/pengaturan/arkas/pratinjau', [ArkasSyncController::class, 'pratinjau'])->middleware('cek.lisensi')->name('pengaturan.arkas.pratinjau');
+    Route::post('/pengaturan/arkas/sinkron', [ArkasSyncController::class, 'sinkronkan'])->middleware('cek.lisensi')->name('pengaturan.arkas.sinkron');
 
     // Master Data
     Route::get('/master/program', [MasterDataController::class, 'program'])->name('master.program');

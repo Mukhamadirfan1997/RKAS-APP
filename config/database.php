@@ -99,6 +99,23 @@ return [
             'sslmode' => env('DB_SSLMODE', 'prefer'),
         ],
 
+        /*
+        | Snapshot ARKAS (read-only). Berkas ini adalah salinan SQLite polos
+        | yang dibuat oleh aplikasi desktop dari `arkas.db` terenkripsi.
+        | Sengaja tanpa WAL supaya snapshot tetap berupa satu berkas.
+        */
+        'arkas' => [
+            'driver' => 'sqlite',
+            'url' => null,
+            'database' => env('DB_ARKAS_DATABASE', storage_path('app/arkas-snapshot.sqlite')),
+            'prefix' => '',
+            'foreign_key_constraints' => false,
+            'busy_timeout' => 5000,
+            'journal_mode' => 'DELETE',
+            'synchronous' => 'OFF',
+            'transaction_mode' => 'DEFERRED',
+        ],
+
         'sqlsrv' => [
             'driver' => 'sqlsrv',
             'url' => env('DB_URL'),
