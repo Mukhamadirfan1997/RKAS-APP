@@ -2,6 +2,18 @@
 
 Semua perubahan penting aplikasi dicatat di sini. Versi terbaru di paling atas.
 
+## [1.9.0] - 2026-12-02
+
+### Ditambahkan
+- **Sinkronisasi Master dari ARKAS** (Pengaturan > Sinkron ARKAS) - KARSA dapat memperbarui referensi **kegiatan, kode rekening, dan katalog barang** dari aplikasi ARKAS yang sudah terpasang di komputer sekolah, agar tidak ketinggalan referensi terbaru.
+  - Berkas `arkas.db` milik ARKAS **tidak pernah dibuka langsung atau diubah**. Aplikasi menyalinnya sementara, membaca **hanya tabel referensi/master**, lalu menyimpan salinan bersih (snapshot) di folder data KARSA.
+  - Tombol **Buat/Perbarui Snapshot ARKAS**, **Pratinjau** (melihat jumlah yang akan berubah sebelum menerapkan), dan **Sinkronkan**.
+  - Sifat sinkron **aman**: hanya **menambah dan memperbarui**, tidak pernah menghapus. Barang custom sekolah dan referensi dari Dinas tetap utuh; data anggaran RKAS yang sudah diinput tidak disentuh.
+  - Bila tahun referensi ARKAS berbeda dari Tahun Anggaran aktif di KARSA, penerapan **ditolak** sampai operator mencentang konfirmasi tahun - mencegah referensi tahun lain menimpa data secara diam-diam.
+  - Setiap sinkronisasi dicatat di Audit Log (`arkas.sinkron`).
+
+### Catatan
+- Fitur ini hanya tersedia di aplikasi desktop (butuh akses ke `arkas.db`). Saat dibuka lewat browser/LAN, halaman menampilkan penjelasan dan tombol aplikasi dinonaktifkan.
 ## [1.8.0] - 2026-11-25
 
 ### Ditambahkan
