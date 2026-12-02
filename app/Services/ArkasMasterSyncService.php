@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\AuditLog;
+use App\Models\KatalogMeta;
 use App\Models\KodeBarang;
 use App\Models\MasterKodeRekening;
 use App\Models\MasterProgram;
@@ -136,8 +137,13 @@ class ArkasMasterSyncService
                 ->count();
         }
         if ($this->arkasHasTable('ref_acuan_barang')) {
-            $ringkas['barang'] = (int) DB::connection('arkas')->table('ref_acuan_barang')
+            // Katalog ARKAS berisi seluruh OPD (mobil pemadam, excavator,
+            // konstruksi). Hanya barang berkode rekening yang ada di master
+            // sekolah ini yang relevan, dan hanya itu yang disinkronkan.
+            $rekeningMaster = array_keys($this->kodeRekeningMaster());
+            $ringkas['barang'] = $rekeningMaster === [] ? 0 : (int) DB::connection('arkas')->table('ref_acuan_barang')
                 ->where('tahun', $tahun)
+                ->whereIn('kode_rekening', $rekeningMaster)
                 ->whereNotNull('id_barang')
                 ->where('id_barang', '<>', '')
                 ->count();
@@ -198,7 +204,7 @@ class ArkasMasterSyncService
             'sumber_dana_id' => $sumberDanaId,
             'program' => ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0],
             'rekening' => ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0],
-            'barang' => ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0, 'dilewati_tanpa_id' => 0],
+            'barang' => ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0, 'dilewati_tanpa_id' => 0, 'dilewati_rekening' => 0],
         ];
 
         DB::connection()->transaction(function () use ($tahun, $sumberDanaId, &$hasil) {
@@ -206,6 +212,8 @@ class ArkasMasterSyncService
             $hasil['rekening'] = $this->sinkronRekening($tahun);
             $hasil['barang'] = $this->sinkronBarang($tahun);
         });
+
+        KatalogMeta::sinkronkanJumlah();
 
         $hasil['durasi_detik'] = round(microtime(true) - $mulai, 2);
 
@@ -378,76 +386,123 @@ class ArkasMasterSyncService
     }
 
     /**
-     * @return array{baru:int,diperbarui:int,tidak_berubah:int,dilewati_tanpa_id:int}
+     * @return array{baru:int,diperbarui:int,tidak_berubah:int,dilewati_tanpa_id:int,dilewati_rekening:int}
      */
     private function sinkronBarang(int $tahun): array
     {
-        $stat = ['baru' => 0, 'diperbarui' => 0, 'tidak_berubah' => 0, 'dilewati_tanpa_id' => 0];
+        $stat = [
+            'baru' => 0,
+            'diperbarui' => 0,
+            'tidak_berubah' => 0,
+            'dilewati_tanpa_id' => 0,
+            'dilewati_rekening' => 0,
+        ];
         if (! $this->arkasHasTable('ref_acuan_barang')) {
             return $stat;
         }
 
-        DB::connection('arkas')->table('ref_acuan_barang')
+        $rekeningMaster = $this->kodeRekeningMaster();
+        if ($rekeningMaster === []) {
+            return $stat;
+        }
+
+        // 1. Kumpulkan hanya barang yang rekeningnya ada di master sekolah.
+        //    Penyaringan dilakukan di PHP (satu putaran baca) agar jumlah baris
+        //    yang dilewati bisa dilaporkan apa adanya.
+        $siap = [];
+        $barisSumber = DB::connection('arkas')->table('ref_acuan_barang')
             ->where('tahun', $tahun)
             ->whereNotNull('id_barang')
             ->where('id_barang', '<>', '')
-            ->orderBy('id_barang')
-            ->chunk(1000, function ($rows) use (&$stat) {
-                foreach ($rows as $row) {
-                    $idBarang = trim((string) ($row->id_barang ?? ''));
-                    $nama = $this->normalTeks($row->nama_barang ?? '');
-                    if ($idBarang === '' || $nama === '') {
+            ->select([
+                'id_barang', 'kode_rekening', 'nama_barang', 'satuan',
+                'harga_barang', 'batas_bawah', 'batas_atas', 'kode_belanja', 'kategori_id',
+            ])
+            ->cursor();
+
+        foreach ($barisSumber as $row) {
+            $idBarang = trim((string) ($row->id_barang ?? ''));
+            $nama = $this->normalTeks($row->nama_barang ?? '');
+            if ($idBarang === '' || $nama === '') {
+                continue;
+            }
+            $kodeRekening = $this->normalKode($row->kode_rekening ?? '');
+            if ($kodeRekening === '' || ! isset($rekeningMaster[$kodeRekening])) {
+                $stat['dilewati_rekening']++;
+
+                continue;
+            }
+
+            $siap[$idBarang] = [
+                'id_barang_arkas' => $idBarang,
+                'kode' => $idBarang,
+                'kode_rekening' => $kodeRekening,
+                'nama' => $nama,
+                'satuan_default' => $this->normalTeks($row->satuan ?? ''),
+                'harga_acuan' => $this->normalUang($row->harga_barang ?? 0),
+                'harga_min' => $this->normalUang($row->batas_bawah ?? 0),
+                'harga_max' => $this->normalUang($row->batas_atas ?? 0),
+                'kode_belanja' => trim((string) ($row->kode_belanja ?? '')),
+                'kategori' => trim((string) ($row->kategori_id ?? '')),
+                'sumber' => 'arkas',
+            ];
+        }
+        unset($barisSumber);
+
+        // 2. Bandingkan & simpan per batch (upsert) agar tidak lambat
+        //    (sebelumnya satu query per baris: 4+ menit untuk katalog besar).
+        foreach (array_chunk(array_keys($siap), 500) as $ids) {
+            $ada = KodeBarang::whereIn('id_barang_arkas', $ids)
+                ->get()
+                ->keyBy('id_barang_arkas');
+
+            $baris = [];
+            foreach ($ids as $id) {
+                $payload = $siap[$id];
+                $existing = $ada->get($id);
+
+                if (! $existing) {
+                    $baris[] = $payload;
+                    $stat['baru']++;
+
+                    continue;
+                }
+
+                $dirty = false;
+                foreach ($payload as $field => $value) {
+                    if ($field === 'id_barang_arkas') {
                         continue;
                     }
-
-                    $payload = [
-                        'id_barang_arkas' => $idBarang,
-                        'kode' => $idBarang,
-                        'kode_rekening' => $this->normalKode($row->kode_rekening ?? ''),
-                        'nama' => $nama,
-                        'satuan_default' => $this->normalTeks($row->satuan ?? ''),
-                        'harga_acuan' => $this->normalUang($row->harga_barang ?? 0),
-                        'harga_min' => $this->normalUang($row->batas_bawah ?? 0),
-                        'harga_max' => $this->normalUang($row->batas_atas ?? 0),
-                        'kode_belanja' => trim((string) ($row->kode_belanja ?? '')),
-                        'kategori' => trim((string) ($row->kategori_id ?? '')),
-                        'sumber' => 'arkas',
-                    ];
-
-                    $existing = KodeBarang::where('id_barang_arkas', $idBarang)->first();
-                    if (! $existing) {
-                        KodeBarang::create($payload);
-                        $stat['baru']++;
-
-                        continue;
-                    }
-
-                    $dirty = false;
-                    foreach ($payload as $field => $value) {
-                        if ($field === 'id_barang_arkas') {
-                            continue;
-                        }
-                        $old = $existing->{$field};
-                        if (in_array($field, ['harga_acuan', 'harga_min', 'harga_max'], true)) {
-                            $old = (float) $old;
-                            $value = (float) $value;
-                        } else {
-                            $old = (string) ($old ?? '');
-                            $value = (string) ($value ?? '');
-                        }
-                        if ($old !== $value) {
-                            $existing->{$field} = $payload[$field];
+                    if (in_array($field, ['harga_acuan', 'harga_min', 'harga_max'], true)) {
+                        if (abs(((float) $existing->{$field}) - ((float) $value)) > 0.009) {
                             $dirty = true;
+                            break;
                         }
+
+                        continue;
                     }
-                    if ($dirty) {
-                        $existing->save();
-                        $stat['diperbarui']++;
-                    } else {
-                        $stat['tidak_berubah']++;
+                    if ((string) ($existing->{$field} ?? '') !== (string) ($value ?? '')) {
+                        $dirty = true;
+                        break;
                     }
                 }
-            });
+
+                if ($dirty) {
+                    $baris[] = $payload;
+                    $stat['diperbarui']++;
+                } else {
+                    $stat['tidak_berubah']++;
+                }
+            }
+
+            if ($baris !== []) {
+                KodeBarang::upsert(
+                    $baris,
+                    ['id_barang_arkas'],
+                    ['kode', 'kode_rekening', 'nama', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'sumber']
+                );
+            }
+        }
 
         // Barang tanpa ID ARKAS (custom sekolah & referensi Dinas) tidak
         // pernah disentuh: hanya baris ber-ID ARKAS yang dicocokkan.
@@ -456,6 +511,24 @@ class ArkasMasterSyncService
             ->count();
 
         return $stat;
+    }
+
+    /**
+     * Kode rekening master sekolah, siap dipakai sebagai himpunan pencarian.
+     *
+     * @return array<string, string>
+     */
+    private function kodeRekeningMaster(): array
+    {
+        $hasil = [];
+        foreach (MasterKodeRekening::query()->pluck('kode') as $kode) {
+            $bersih = $this->normalKode($kode);
+            if ($bersih !== '') {
+                $hasil[$bersih] = $bersih;
+            }
+        }
+
+        return $hasil;
     }
 
     private function assertSnapshotReadable(): void

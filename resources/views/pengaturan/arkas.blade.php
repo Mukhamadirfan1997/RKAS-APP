@@ -87,8 +87,9 @@
                 <div class="grid grid-cols-3 gap-3 text-sm">
                     <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3"><div class="text-[11px] uppercase text-slate-500">Program</div><div class="font-bold" x-text="ringkasan.program ?? 0"></div></div>
                     <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3"><div class="text-[11px] uppercase text-slate-500">Rekening</div><div class="font-bold" x-text="ringkasan.rekening ?? 0"></div></div>
-                    <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3"><div class="text-[11px] uppercase text-slate-500">Barang</div><div class="font-bold" x-text="ringkasan.barang ?? 0"></div></div>
+                    <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3"><div class="text-[11px] uppercase text-slate-500">Barang Sekolah</div><div class="font-bold" x-text="ringkasan.barang ?? 0"></div></div>
                 </div>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400">Barang dihitung hanya yang kode rekeningnya ada di master sekolah ini (katalog ARKAS juga memuat kebutuhan OPD lain seperti kendaraan dan konstruksi, yang tidak ikut disinkronkan).</p>
 
                 <label class="flex items-start gap-2 text-sm" x-show="butuhKonfirmasi">
                     <input type="checkbox" class="mt-1" x-model="konfirmasiTahun">
@@ -107,7 +108,8 @@
                     <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3 text-xs space-y-1">
                         <div><b>Program:</b> <span x-text="hasil.program?.baru"></span> baru, <span x-text="hasil.program?.diperbarui"></span> diperbarui, <span x-text="hasil.program?.tidak_berubah"></span> sama.</div>
                         <div><b>Rekening:</b> <span x-text="hasil.rekening?.baru"></span> baru, <span x-text="hasil.rekening?.diperbarui"></span> diperbarui, <span x-text="hasil.rekening?.tidak_berubah"></span> sama.</div>
-                        <div><b>Barang ARKAS:</b> <span x-text="hasil.barang?.baru"></span> baru, <span x-text="hasil.barang?.diperbarui"></span> diperbarui, <span x-text="hasil.barang?.tidak_berubah"></span> sama.</div>
+                        <div><b>Barang Sekolah (rekening ada di master):</b> <span x-text="hasil.barang?.baru"></span> baru, <span x-text="hasil.barang?.diperbarui"></span> diperbarui, <span x-text="hasil.barang?.tidak_berubah"></span> sama.</div>
+                        <div><b>Barang di luar rekening sekolah:</b> <span x-text="hasil.barang?.dilewati_rekening"></span> baris dilewati.</div>
                         <div><b>Barang non-ARKAS (custom sekolah / referensi Dinas):</b> <span x-text="hasil.barang?.dilewati_tanpa_id"></span> baris tidak disentuh.</div>
                     </div>
                 </template>
@@ -121,6 +123,7 @@
             <li>Hanya menambah/memperbarui master referensi. Tidak menghapus kegiatan/rekening/barang yang sudah ada.</li>
             <li>Tidak mengubah `rkas_item` dan alokasi bulan yang sudah diinput operator.</li>
             <li>Barang custom sekolah (tanpa ID ARKAS) tidak dihapus dan tidak ditimpa.</li>
+            <li>Hanya barang yang kode rekeningnya sudah ada di master sekolah yang disinkronkan, sehingga katalog tidak dipenuhi kebutuhan OPD lain.</li>
             <li>Bila tahun referensi ARKAS berbeda dengan Tahun Anggaran aktif, KARSA meminta konfirmasi dulu.</li>
         </ul>
     </div>

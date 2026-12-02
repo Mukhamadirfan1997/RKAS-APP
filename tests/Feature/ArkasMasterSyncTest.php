@@ -245,4 +245,53 @@ class ArkasMasterSyncTest extends TestCase
         $this->assertDatabaseHas('kode_barang', ['id_barang_arkas' => 'SAH-1']);
         $this->assertDatabaseMissing('kode_barang', ['id_barang_arkas' => 'LAIN-1']);
     }
+
+    public function test_barang_dengan_rekening_di_luar_master_sekolah_dilewati(): void
+    {
+        TahunAnggaran::create(['tahun' => 2027, 'pagu_total' => 100, 'is_active' => true, 'status_pengesahan' => 'Draft']);
+        MasterKodeRekening::create(['kode' => '5.1.02.01.01.0024', 'nama' => 'ATK', 'kategori_belanja' => 'BARANG_JASA']);
+
+        $this->buatSnapshot(
+            program: [],
+            rekening: [],
+            barang: [
+                ['id_barang' => 'SEKOLAH-1', 'kode_rekening' => '5.1.02.01.01.0024', 'nama_barang' => 'Kertas HVS A4', 'satuan' => 'Rim', 'kode_belanja' => 'KB', 'harga_barang' => 50000, 'batas_bawah' => 45000, 'batas_atas' => 55000, 'kategori_id' => '1', 'tahun' => 2027],
+                ['id_barang' => 'OPD-1', 'kode_rekening' => '5.2.02.02.01.0006', 'nama_barang' => 'Mobil Pemadam Kebakaran', 'satuan' => 'Unit', 'kode_belanja' => 'BM', 'harga_barang' => 900000000, 'batas_bawah' => 0, 'batas_atas' => 950000000, 'kategori_id' => '2', 'tahun' => 2027],
+            ],
+        );
+
+        $res = $this->actingAs($this->user())->postJson(route('pengaturan.arkas.sinkron'), [
+            'tahun' => 2027, 'sumber_dana_id' => 1,
+        ]);
+
+        $res->assertOk()->assertJsonPath('ok', true);
+        $this->assertDatabaseHas('kode_barang', ['id_barang_arkas' => 'SEKOLAH-1', 'nama' => 'Kertas HVS A4']);
+        $this->assertDatabaseMissing('kode_barang', ['id_barang_arkas' => 'OPD-1']);
+        $this->assertSame(1, $res->json('hasil.barang.dilewati_rekening'));
+    }
+
+    public function test_sinkron_kedua_kali_tidak_mengubah_apa_apa(): void
+    {
+        TahunAnggaran::create(['tahun' => 2027, 'pagu_total' => 100, 'is_active' => true, 'status_pengesahan' => 'Draft']);
+        MasterKodeRekening::create(['kode' => '5.1.02.01.01.0024', 'nama' => 'ATK', 'kategori_belanja' => 'BARANG_JASA']);
+
+        $this->buatSnapshot(
+            program: [],
+            rekening: [],
+            barang: [
+                ['id_barang' => 'SEKOLAH-1', 'kode_rekening' => '5.1.02.01.01.0024', 'nama_barang' => 'Kertas HVS A4', 'satuan' => 'Rim', 'kode_belanja' => 'KB', 'harga_barang' => 50000, 'batas_bawah' => 45000, 'batas_atas' => 55000, 'kategori_id' => '1', 'tahun' => 2027],
+            ],
+        );
+
+        $user = $this->user();
+        $this->actingAs($user)->postJson(route('pengaturan.arkas.sinkron'), ['tahun' => 2027, 'sumber_dana_id' => 1])
+            ->assertOk()
+            ->assertJsonPath('hasil.barang.baru', 1);
+
+        $kedua = $this->actingAs($user)->postJson(route('pengaturan.arkas.sinkron'), ['tahun' => 2027, 'sumber_dana_id' => 1]);
+        $kedua->assertOk();
+        $kedua->assertJsonPath('hasil.barang.baru', 0);
+        $kedua->assertJsonPath('hasil.barang.diperbarui', 0);
+        $kedua->assertJsonPath('hasil.barang.tidak_berubah', 1);
+    }
 }
