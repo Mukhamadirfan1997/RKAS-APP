@@ -2,3 +2,6 @@
 # will have compiled files and executables
 /target/
 /gen/schemas
+
+# Password arkas.db: hanya untuk build lokal, tidak boleh masuk repo
+arkas_pwd.txt

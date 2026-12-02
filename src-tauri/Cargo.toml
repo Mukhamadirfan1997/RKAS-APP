@@ -16,9 +16,21 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.6.3", features = [] }
+# Dipakai build.rs untuk menanam password arkas.db dalam bentuk terenkripsi.
+aes-gcm = "0.10"
+getrandom = "0.2"
+zeroize = "1"
 
 [dependencies]
 serde_json = "1.0"
+# Membaca arkas.db milik ARKAS (SQLCipher). Fitur ini sama dengan yang dipakai
+# LaporBoss di mesin ini dan sudah terbukti terkompilasi. OpenSSL bawaan
+# (`vendored`) memerlukan `perl` saat build pertama; pasang Git for Windows
+# atau Strawberry Perl, lalu pastikan `perl` ada di PATH sebelum `cargo build`.
+rusqlite = { version = "0.43", features = ["bundled-sqlcipher-vendored-openssl"] }
+tempfile = "3"
+aes-gcm = "0.10"
+zeroize = "1"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
 tauri = { version = "2.11.3", features = [] }

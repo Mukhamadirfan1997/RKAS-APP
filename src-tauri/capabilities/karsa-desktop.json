@@ -14,6 +14,7 @@
     "allow-simpan-unduhan",
     "allow-perbarui-sekarang",
     "allow-status-update",
-    "allow-atur-firewall-lan"
+    "allow-atur-firewall-lan",
+    "allow-siapkan-snapshot-arkas"
   ]
 }

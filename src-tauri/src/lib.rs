@@ -10,6 +10,9 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 
+mod arkas;
+mod secret;
+
 struct PhpServerState(Mutex<Option<Child>>);
 
 /// Progres pemasangan update yang dibaca antarmuka lewat polling `status_update`.
@@ -1007,6 +1010,37 @@ async fn perbarui_sekarang(app: tauri::AppHandle) -> Result<String, String> {
     Ok("dipasang".to_string())
 }
 
+/// Folder `storage` yang dipakai Laravel (lihat `useStoragePath` di
+/// `bootstrap/app.php`): folder proyek saat dev, `app_data_dir` saat terpasang.
+fn folder_storage(app: &tauri::AppHandle) -> PathBuf {
+    if cfg!(debug_assertions) {
+        return app_root(app).join("storage");
+    }
+
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("storage"))
+        .unwrap_or_else(|_| app_root(app).join("storage"))
+}
+
+/// Buat snapshot master data dari `arkas.db` milik ARKAS di komputer ini.
+///
+/// Yang ditulis hanya SQLite biasa di `storage/app/arkas-snapshot.sqlite`;
+/// berkas asli ARKAS hanya disalin sementara dan tidak pernah diubah.
+/// Laravel kemudian membaca snapshot itu lewat koneksi kedua.
+#[tauri::command]
+fn siapkan_snapshot_arkas(app: tauri::AppHandle) -> Result<arkas::HasilSnapshot, String> {
+    let tujuan = folder_storage(&app)
+        .join("app")
+        .join(arkas::BERKAS_SNAPSHOT);
+
+    if let Some(induk) = tujuan.parent() {
+        let _ = std::fs::create_dir_all(induk);
+    }
+
+    arkas::siapkan(&tujuan).map_err(|err| err.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // reqwest 0.13 di proyek ini memakai fitur `rustls-no-provider` (diaktifkan
@@ -1032,7 +1066,8 @@ pub fn run() {
             simpan_unduhan,
             status_update,
             perbarui_sekarang,
-            atur_firewall_lan
+            atur_firewall_lan,
+            siapkan_snapshot_arkas
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -1112,3 +1147,4 @@ pub fn run() {
         }
     });
 }
+

@@ -19,3 +19,8 @@ commands.allow = ["status_update"]
 identifier = "allow-atur-firewall-lan"
 description = "Izinkan pembuatan/penghapusan aturan Windows Firewall khusus akses LAN KARSA (hanya php.exe KARSA, profil Private/Domain)."
 commands.allow = ["atur_firewall_lan"]
+
+[[permission]]
+identifier = "allow-siapkan-snapshot-arkas"
+description = "Izinkan pembacaan master data (kegiatan, rekening, katalog) dari arkas.db ARKAS di komputer ini ke snapshot SQLite biasa."
+commands.allow = ["siapkan_snapshot_arkas"]
