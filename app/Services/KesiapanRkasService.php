@@ -424,6 +424,18 @@ class KesiapanRkasService
         $okCount = $dinilai->where('ok', true)->count();
         $skor = $dinilaiItem && $total > 0 ? (int) round($okCount / $total * 100) : 0;
 
+        // Peringatan (TIDAK memblokir pengesahan): item yang katalognya berasal
+        // dari tahun referensi lain, atau tidak tertaut katalog sama sekali.
+        // Operator bisa menindaklanjutinya lewat halaman Penyesuaian Referensi
+        // dan menandainya "sudah diperiksa" agar berhenti ditanyakan.
+        $refTahunKatalog = (int) ($this->tahun->referensi_tahun ?: $this->tahun->tahun);
+        $katalogTahunLain = $items->filter(
+            fn (RkasItem $i) => $i->barang && $i->barang->tahun !== null && (int) $i->barang->tahun !== $refTahunKatalog
+        );
+        $tanpaKatalog = $items->filter(fn (RkasItem $i) => ! $i->barang);
+        $belumDitinjau = $katalogTahunLain->reject(fn (RkasItem $i) => (bool) $i->perlu_tinjau)->count()
+            + $tanpaKatalog->reject(fn (RkasItem $i) => (bool) $i->perlu_tinjau)->count();
+
         return [
             'tahun' => (int) $this->tahun->tahun,
             'pagu_total' => $this->paguTotal,
@@ -443,6 +455,14 @@ class KesiapanRkasService
                 ->flatMap(fn (array $c) => $c['masalah'])
                 ->values()
                 ->all(),
+            'peringatan_referensi' => [
+                'tahun_referensi' => $refTahunKatalog,
+                'jumlah' => $items->count(),
+                'katalog_tahun_lain' => $katalogTahunLain->count(),
+                'tanpa_katalog' => $tanpaKatalog->count(),
+                'belum_ditinjau' => $belumDitinjau,
+                'tautan' => route('penyesuaian.index', ['tahun' => $this->tahun->tahun]),
+            ],
         ];
     }
 

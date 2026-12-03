@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\KodeBarang;
 use App\Models\MasterKodeRekening;
 use App\Models\MasterProgram;
+use App\Models\TahunAnggaran;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 
@@ -112,6 +113,15 @@ class RkasSearchController extends Controller
         $kodeRekening = trim((string) $request->input('kode_rekening', ''));
 
         $query = KodeBarang::query();
+
+        // Referensi per tahun: hanya katalog tahun anggaran aktif + entri manual
+        // sekolah. `semua_tahun=1` dipakai halaman penyesuaian referensi agar
+        // item tahun lama tetap bisa dicari saat diperbaiki.
+        $semuaTahun = $request->boolean('semua_tahun');
+        if (! $semuaTahun) {
+            $query->untukTahun($this->tahunReferensiAktif());
+        }
+
         if ($kodeRekening !== '') {
             $query->where('kode_rekening', $kodeRekening);
         }
@@ -163,12 +173,28 @@ class RkasSearchController extends Controller
                 'harga' => (float) $item->harga_acuan,
                 'harga_min' => (float) ($item->harga_min ?? 0),
                 'harga_max' => (float) ($item->harga_max ?? 0),
+                'tahun' => $item->tahun !== null ? (int) $item->tahun : null,
                 'text' => $item->nama,
-                'subtext' => 'Satuan: '.($item->satuan_default ?? '-').' | Acuan: Rp '.number_format((float) $item->harga_acuan, 0, ',', '.').$sshInfo,
+                'subtext' => 'Satuan: '.($item->satuan_default ?? '-').' | Acuan: Rp '.number_format((float) $item->harga_acuan, 0, ',', '.').$sshInfo
+                    .($item->tahun !== null ? ' | Katalog '.$item->tahun : ' | Entri manual'),
             ];
         })->values();
 
         return response()->json($this->bingkai($hasil, $rows, $limit, $offset, null));
+    }
+
+    /**
+     * Tahun referensi katalog yang berlaku (tahun anggaran aktif).
+     */
+    private function tahunReferensiAktif(): ?int
+    {
+        $ta = TahunAnggaran::where('is_active', true)->first();
+
+        if (! $ta) {
+            return null;
+        }
+
+        return (int) ($ta->referensi_tahun ?: $ta->tahun);
     }
 
     /**

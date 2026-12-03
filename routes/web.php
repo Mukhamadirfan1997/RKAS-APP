@@ -13,6 +13,7 @@ use App\Http\Controllers\MasterDataController;
 use App\Http\Controllers\MonitoringJuknisController;
 use App\Http\Controllers\PanduanController;
 use App\Http\Controllers\PengaturanController;
+use App\Http\Controllers\PenyesuaianReferensiController;
 use App\Http\Controllers\RegistrasiController;
 use App\Http\Controllers\RkasController;
 use App\Http\Controllers\RkasSearchController;
@@ -45,6 +46,17 @@ Route::middleware('auth')->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index']); // alias tanpa nama (nama ganda memblokir route:cache)
     Route::get('/rkas', [RkasController::class, 'index'])->name('rkas.index');
     Route::get('/kesiapan', [KesiapanController::class, 'index'])->name('kesiapan.index');
+
+    // Penyesuaian referensi katalog per tahun (audit & pemadanan item)
+    Route::get('/penyesuaian-referensi', [PenyesuaianReferensiController::class, 'index'])->name('penyesuaian.index');
+    Route::get('/penyesuaian-referensi/{id}/kandidat', [PenyesuaianReferensiController::class, 'kandidat'])->whereNumber('id')->name('penyesuaian.kandidat');
+    Route::post('/penyesuaian-referensi/{id}/padankan', [PenyesuaianReferensiController::class, 'padankan'])->whereNumber('id')->middleware('cek.lisensi')->name('penyesuaian.padankan');
+    Route::post('/penyesuaian-referensi/{id}/tandai', [PenyesuaianReferensiController::class, 'tandai'])->whereNumber('id')->middleware('cek.lisensi')->name('penyesuaian.tandai');
+    Route::post('/penyesuaian-referensi/{id}/lepas', [PenyesuaianReferensiController::class, 'lepas'])->whereNumber('id')->middleware('cek.lisensi')->name('penyesuaian.lepas');
+    Route::get('/penyesuaian-referensi/pratinjau-massal', [PenyesuaianReferensiController::class, 'pratinjauMassal'])->name('penyesuaian.pratinjau');
+    Route::get('/penyesuaian-referensi/laporan/pdf', [PenyesuaianReferensiController::class, 'pdf'])->middleware('cek.lisensi')->name('penyesuaian.pdf');
+    Route::get('/penyesuaian-referensi/laporan/excel', [PenyesuaianReferensiController::class, 'excel'])->middleware('cek.lisensi')->name('penyesuaian.excel');
+    Route::post('/penyesuaian-referensi/terapkan-massal', [PenyesuaianReferensiController::class, 'terapkanMassal'])->middleware('cek.lisensi')->name('penyesuaian.terapkan');
     Route::post('/rkas/store', [RkasController::class, 'store'])->middleware('cek.lisensi')->name('rkas.store');
     Route::get('/rkas/{id}/json', [RkasController::class, 'showJson'])->name('rkas.json');
     Route::post('/rkas/{id}/update', [RkasController::class, 'update'])->middleware('cek.lisensi')->name('rkas.update');

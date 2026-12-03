@@ -1,0 +1,268 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\AuditLog;
+use App\Models\KodeBarang;
+use App\Models\MasterKodeRekening;
+use App\Models\MasterProgram;
+use App\Models\RkasItem;
+use App\Models\TahunAnggaran;
+use App\Models\User;
+use App\Services\PenyesuaianReferensiService;
+use Database\Seeders\DataUjiSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\TestCase;
+
+/**
+ * Penyesuaian Referensi Katalog (Lapis 2, 2026-12-03).
+ *
+ * Aturan yang dikunci di sini:
+ *  - pemadanan otomatis hanya bila nama + rekening sama DAN tunggal,
+ *  - harga anggaran operator tidak pernah berubah tanpa tombol "Pakai acuan",
+ *  - item tanpa katalog tidak ditebak,
+ *  - tidak ada penghapusan, hanya penandaan,
+ *  - RKAS yang sudah disahkan tidak bisa diubah.
+ */
+class PenyesuaianReferensiTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected User $user;
+
+    protected TahunAnggaran $ta;
+
+    protected MasterProgram $program;
+
+    protected MasterKodeRekening $rekening;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->seed(DataUjiSeeder::class);
+        $this->user = User::first();
+        $this->actingAs($this->user);
+
+        $this->ta = TahunAnggaran::where('tahun', 2026)->firstOrFail();
+        $this->ta->update(['status_pengesahan' => 'Draft', 'referensi_tahun' => 2026]);
+
+        $this->program = MasterProgram::firstOrFail();
+        $this->rekening = MasterKodeRekening::firstOrFail();
+    }
+
+    private function barang(string $nama, ?int $tahun, float $acuan, string $rekening, float $maks = 0): KodeBarang
+    {
+        return KodeBarang::create([
+            'kode' => 'T-'.substr(md5($nama.(string) $tahun), 0, 8),
+            'id_barang_arkas' => null,
+            'tahun' => $tahun,
+            'nama' => $nama,
+            'satuan_default' => 'unit',
+            'kode_rekening' => $rekening,
+            'harga_acuan' => $acuan,
+            'harga_max' => $maks,
+        ]);
+    }
+
+    private function item(string $uraian, float $harga, ?KodeBarang $barang = null, float $volume = 2): RkasItem
+    {
+        $item = RkasItem::create([
+            'tahun_anggaran_id' => $this->ta->id,
+            'master_program_id' => $this->program->id,
+            'master_kode_rekening_id' => $this->rekening->id,
+            'kode_barang_id' => $barang?->id,
+            'uraian' => $uraian,
+            'volume' => $volume,
+            'satuan' => 'unit',
+            'harga_satuan' => $harga,
+            'harga_satuan_arkas' => $barang ? (float) $barang->harga_acuan : 0,
+            'jumlah' => $volume * $harga,
+            'no_urut' => ((int) RkasItem::where('tahun_anggaran_id', $this->ta->id)->max('no_urut')) + 1,
+        ]);
+
+        $item->alokasiBulan()->create([
+            'bulan' => 1,
+            'volume' => $volume,
+            'satuan' => 'unit',
+            'jumlah' => $volume * $harga,
+        ]);
+
+        return $item;
+    }
+
+    public function test_halaman_penyesuaian_menampilkan_tahun_referensi_dan_ringkasan(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $this->item('Kertas HVS A4', 55000, $lama);
+
+        $res = $this->get(route('penyesuaian.index'));
+        $res->assertOk();
+        $res->assertSee('Penyesuaian Referensi Katalog');
+        $res->assertSee('2026');
+        $res->assertSee('Katalog tahun lain');
+    }
+
+    public function test_padanan_massal_hanya_untuk_nama_dan_rekening_sama_dan_tidak_mengubah_harga_anggaran(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $baru = $this->barang('Kertas HVS A4', 2026, 52500, $this->rekening->kode);
+
+        $item = $this->item('Kertas HVS A4', 60000, $lama);
+
+        // Nama sama tetapi rekening katalog berbeda -> tidak boleh dipadankan.
+        $this->barang('Kertas HVS A4', 2026, 99000, '5.9.99.99.99.9999');
+
+        $service = new PenyesuaianReferensiService($this->ta);
+        $pratinjau = $service->pratinjauPadananMassal();
+
+        $this->assertSame(1, $pratinjau['jumlah']);
+        $this->assertSame($baru->id, $pratinjau['baris'][0]['kode_barang_id']);
+
+        $res = $this->postJson(route('penyesuaian.terapkan'), ['tahun' => 2026]);
+        $res->assertOk();
+        $res->assertJsonPath('data.jumlah', 1);
+
+        $item->refresh();
+        $this->assertSame($baru->id, $item->kode_barang_id);
+        $this->assertSame(52500.0, (float) $item->harga_satuan_arkas);
+        // Harga anggaran operator TIDAK diubah.
+        $this->assertSame(60000.0, (float) $item->harga_satuan);
+        $this->assertSame(120000.0, (float) $item->jumlah);
+
+        $this->assertDatabaseHas('audit_logs', ['action' => 'rkas.penyesuaian-referensi']);
+    }
+
+    public function test_item_tanpa_tautan_katalog_tidak_dipadankan_otomatis(): void
+    {
+        $this->barang('Kertas HVS A4', 2026, 52500, $this->rekening->kode);
+        $item = $this->item('Kertas HVS A4', 60000, null);
+
+        $service = new PenyesuaianReferensiService($this->ta);
+        $this->assertSame(0, $service->pratinjauPadananMassal()['jumlah']);
+
+        $data = $service->evaluasi();
+        $baris = collect($data['baris'])->firstWhere('id', $item->id);
+        $this->assertNotNull($baris);
+        $this->assertSame(PenyesuaianReferensiService::TANPA_KATALOG, $baris['status']);
+        $this->assertNull($baris['padanan_otomatis_id']);
+
+        $item->refresh();
+        $this->assertNull($item->kode_barang_id);
+    }
+
+    public function test_padankan_manual_dengan_pakai_acuan_menyesuaikan_harga_dan_alokasi_bulan(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $baru = $this->barang('Kertas HVS A4', 2026, 45000, $this->rekening->kode);
+        $item = $this->item('Kertas HVS A4', 70000, $lama, 2);
+
+        $res = $this->postJson(route('penyesuaian.padankan', $item->id), [
+            'kode_barang_id' => $baru->id,
+            'sesuaikan_harga' => 1,
+        ]);
+        $res->assertOk();
+
+        $item->refresh();
+        $this->assertSame($baru->id, $item->kode_barang_id);
+        $this->assertSame(45000.0, (float) $item->harga_satuan);
+        $this->assertSame(90000.0, (float) $item->jumlah);
+        $this->assertSame(90000.0, (float) $item->alokasiBulan()->first()->jumlah);
+    }
+
+    public function test_tandai_dan_lepas_tidak_menghapus_item_serta_harga_tetap(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $item = $this->item('Kertas HVS A4', 60000, $lama);
+
+        $this->postJson(route('penyesuaian.tandai', $item->id), ['catatan' => 'Sesuai kertas kerja'])->assertOk();
+        $item->refresh();
+        $this->assertTrue((bool) $item->perlu_tinjau);
+        $this->assertSame('Sesuai kertas kerja', $item->catatan_referensi);
+
+        // Setelah ditandai, padanan otomatis tidak lagi menyentuhnya.
+        $this->barang('Kertas HVS A4', 2026, 52500, $this->rekening->kode);
+        $this->assertSame(0, (new PenyesuaianReferensiService($this->ta))->pratinjauPadananMassal()['jumlah']);
+
+        $this->postJson(route('penyesuaian.lepas', $item->id))->assertOk();
+        $item->refresh();
+        $this->assertNull($item->kode_barang_id);
+        $this->assertSame(0.0, (float) $item->harga_satuan_arkas);
+        $this->assertSame(60000.0, (float) $item->harga_satuan);
+        $this->assertSame(1, RkasItem::whereKey($item->id)->count());
+    }
+
+    public function test_kandidat_katalog_hanya_tahun_referensi(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $baru = $this->barang('Kertas HVS A4', 2026, 52500, $this->rekening->kode);
+        $item = $this->item('Kertas HVS A4', 60000, $lama);
+
+        $res = $this->getJson(route('penyesuaian.kandidat', $item->id));
+        $res->assertOk();
+        $res->assertJsonPath('tahun_referensi', 2026);
+
+        $ids = collect($res->json('hasil'))->pluck('id')->all();
+        $this->assertContains($baru->id, $ids);
+        $this->assertNotContains($lama->id, $ids);
+    }
+
+    public function test_rkas_disahkan_menolak_perubahan_referensi(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $baru = $this->barang('Kertas HVS A4', 2026, 52500, $this->rekening->kode);
+        $item = $this->item('Kertas HVS A4', 60000, $lama);
+
+        $this->ta->update(['status_pengesahan' => 'Disahkan']);
+
+        $this->postJson(route('penyesuaian.padankan', $item->id), ['kode_barang_id' => $baru->id])
+            ->assertStatus(403);
+
+        $item->refresh();
+        $this->assertSame($lama->id, $item->kode_barang_id);
+        $this->assertSame(0, AuditLog::where('action', 'rkas.penyesuaian-referensi')->count());
+    }
+
+    public function test_laporan_pdf_dan_excel_bisa_diunduh(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $this->item('Kertas HVS A4', 60000, $lama);
+
+        $pdf = $this->get(route('penyesuaian.pdf'));
+        $pdf->assertOk();
+        $this->assertSame('application/pdf', $pdf->headers->get('content-type'));
+
+        $xlsx = $this->get(route('penyesuaian.excel'));
+        $xlsx->assertOk();
+        $this->assertStringContainsString('spreadsheetml', (string) $xlsx->headers->get('content-type'));
+    }
+
+    public function test_kesiapan_memberi_peringatan_referensi_tanpa_memblokir_pengesahan(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $this->item('Kertas HVS A4', 60000, $lama);
+        $this->item('Uraian tanpa katalog', 10000, null);
+
+        $kesiapan = (new \App\Services\KesiapanRkasService($this->ta))->evaluasi();
+
+        $this->assertSame(2, $kesiapan['peringatan_referensi']['belum_ditinjau']);
+        $this->assertSame(1, $kesiapan['peringatan_referensi']['katalog_tahun_lain']);
+        $this->assertSame(1, $kesiapan['peringatan_referensi']['tanpa_katalog']);
+        // Peringatan tidak menjadi syarat wajib: tidak ada check "referensi" di skor.
+        $this->assertNotContains('referensi', collect($kesiapan['checks'])->pluck('kunci')->all());
+        $this->assertSame(count($kesiapan['gagal']) + $kesiapan['ok_count'], $kesiapan['total']);
+
+        $this->get(route('kesiapan.index'))->assertOk()->assertSee('Referensi katalog perlu ditinjau');
+    }
+
+    public function test_acuan_efektif_memakai_batas_atas_bila_harga_acuan_nol(): void
+    {
+        $barang = $this->barang('Kertas HVS A4', 2026, 0, $this->rekening->kode, 48000);
+
+        $this->assertSame(48000.0, (float) $barang->acuan_efektif);
+
+        // Bila harga acuan terisi, acuan efektif memakai harga acuan.
+        $barang->update(['harga_acuan' => 46000]);
+        $this->assertSame(46000.0, (float) $barang->fresh()->acuan_efektif);
+    }
+}

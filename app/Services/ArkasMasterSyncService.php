@@ -7,6 +7,7 @@ use App\Models\KatalogMeta;
 use App\Models\KodeBarang;
 use App\Models\MasterKodeRekening;
 use App\Models\MasterProgram;
+use App\Models\TahunAnggaran;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -211,6 +212,12 @@ class ArkasMasterSyncService
             $hasil['program'] = $this->sinkronProgram($tahun, $sumberDanaId);
             $hasil['rekening'] = $this->sinkronRekening($tahun);
             $hasil['barang'] = $this->sinkronBarang($tahun);
+
+            // Tahun anggaran KARSA yang tahunnya sama memakai referensi ini,
+            // sehingga pemilih barang & penilaian SSH memakai tahun yang benar.
+            $hasil['tahun_anggaran_ditandai'] = TahunAnggaran::query()
+                ->where('tahun', $tahun)
+                ->update(['referensi_tahun' => $tahun, 'referensi_sumber' => 'arkas']);
         });
 
         KatalogMeta::sinkronkanJumlah();
@@ -435,6 +442,7 @@ class ArkasMasterSyncService
 
             $siap[$idBarang] = [
                 'id_barang_arkas' => $idBarang,
+                'tahun' => $tahun,
                 'kode' => $idBarang,
                 'kode_rekening' => $kodeRekening,
                 'nama' => $nama,
@@ -451,8 +459,12 @@ class ArkasMasterSyncService
 
         // 2. Bandingkan & simpan per batch (upsert) agar tidak lambat
         //    (sebelumnya satu query per baris: 4+ menit untuk katalog besar).
+        //    Kunci baris = (id_barang_arkas, tahun): referensi tahun lain tidak
+        //    pernah tertimpa, sehingga item tahun lama tetap dinilai dengan
+        //    SSH tahunnya sendiri.
         foreach (array_chunk(array_keys($siap), 500) as $ids) {
-            $ada = KodeBarang::whereIn('id_barang_arkas', $ids)
+            $ada = KodeBarang::where('tahun', $tahun)
+                ->whereIn('id_barang_arkas', $ids)
                 ->get()
                 ->keyBy('id_barang_arkas');
 
@@ -470,7 +482,7 @@ class ArkasMasterSyncService
 
                 $dirty = false;
                 foreach ($payload as $field => $value) {
-                    if ($field === 'id_barang_arkas') {
+                    if (in_array($field, ['id_barang_arkas', 'tahun'], true)) {
                         continue;
                     }
                     if (in_array($field, ['harga_acuan', 'harga_min', 'harga_max'], true)) {
@@ -498,7 +510,7 @@ class ArkasMasterSyncService
             if ($baris !== []) {
                 KodeBarang::upsert(
                     $baris,
-                    ['id_barang_arkas'],
+                    ['id_barang_arkas', 'tahun'],
                     ['kode', 'kode_rekening', 'nama', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'sumber']
                 );
             }

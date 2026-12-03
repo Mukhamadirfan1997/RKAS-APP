@@ -92,6 +92,26 @@
         </div>
     </div>
 
+    {{-- Peringatan referensi katalog (tidak memblokir pengesahan) --}}
+    @php $peringatanRef = $kesiapan['peringatan_referensi'] ?? null; @endphp
+    @if($peringatanRef && $peringatanRef['belum_ditinjau'] > 0)
+        <div class="card p-4 border-l-4 border-amber-400">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="min-w-0">
+                    <div class="text-sm font-bold text-amber-700 dark:text-amber-400">Referensi katalog perlu ditinjau</div>
+                    <p class="text-xs text-slate-600 dark:text-slate-300 mt-1">
+                        {{ $peringatanRef['belum_ditinjau'] }} item belum dicocokkan dengan katalog referensi {{ $peringatanRef['tahun_referensi'] }}
+                        ({{ $peringatanRef['katalog_tahun_lain'] }} memakai katalog tahun lain, {{ $peringatanRef['tanpa_katalog'] }} tanpa tautan katalog).
+                        Ini <b>tidak menghalangi pengesahan</b> — harga anggaran Bapak/Ibu tidak diubah.
+                    </p>
+                </div>
+                <a href="{{ $peringatanRef['tautan'] }}" class="shrink-0 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold">
+                    Buka Penyesuaian Referensi
+                </a>
+            </div>
+        </div>
+    @endif
+
     {{-- Daftar pemeriksaan --}}
     <div class="space-y-3">
         @foreach($kesiapan['checks'] as $check)

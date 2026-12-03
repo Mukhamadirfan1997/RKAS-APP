@@ -122,6 +122,7 @@ class ArkasKodeBarangSeeder extends Seeder
             $rows[] = [
                 'kode' => $kode,
                 'id_barang_arkas' => $kode,
+                'tahun' => 2026,
                 'nama' => $nama,
                 'kode_rekening' => trim((string) ($cells['B'] ?? '')),
                 'satuan_default' => trim((string) ($cells['D'] ?? '')),

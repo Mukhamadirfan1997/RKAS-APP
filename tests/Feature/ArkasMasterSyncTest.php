@@ -294,4 +294,133 @@ class ArkasMasterSyncTest extends TestCase
         $kedua->assertJsonPath('hasil.barang.diperbarui', 0);
         $kedua->assertJsonPath('hasil.barang.tidak_berubah', 1);
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Referensi katalog per tahun (Lapis 1, 2026-12-03)
+    |--------------------------------------------------------------------------
+    */
+
+    public function test_sinkron_tahun_baru_tidak_menimpa_katalog_tahun_lama(): void
+    {
+        TahunAnggaran::create(['tahun' => 2027, 'pagu_total' => 100, 'is_active' => true, 'status_pengesahan' => 'Draft', 'referensi_tahun' => 2027]);
+        MasterKodeRekening::create(['kode' => '5.1.02.01.01.0024', 'nama' => 'ATK', 'kategori_belanja' => 'BARANG_JASA']);
+
+        $lama = KodeBarang::create([
+            'kode' => 'B001', 'id_barang_arkas' => 'B001', 'tahun' => 2026,
+            'nama' => 'Kertas HVS 2026', 'satuan_default' => 'Rim',
+            'harga_acuan' => 1000, 'harga_min' => 900, 'harga_max' => 1100,
+        ]);
+
+        $this->buatSnapshot(
+            program: [],
+            rekening: [],
+            barang: [
+                ['id_barang' => 'B001', 'kode_rekening' => '5.1.02.01.01.0024', 'nama_barang' => 'Kertas HVS 2027', 'satuan' => 'Rim', 'kode_belanja' => 'KB', 'harga_barang' => 55000, 'batas_bawah' => 50000, 'batas_atas' => 60000, 'kategori_id' => '1', 'tahun' => 2027],
+            ],
+        );
+
+        $this->actingAs($this->user())->postJson(route('pengaturan.arkas.sinkron'), ['tahun' => 2027, 'sumber_dana_id' => 1])
+            ->assertOk()
+            ->assertJsonPath('hasil.barang.baru', 1);
+
+        // Baris tahun lama TIDAK tersentuh (nama & harga tetap).
+        $lama->refresh();
+        $this->assertSame('Kertas HVS 2026', $lama->nama);
+        $this->assertSame(1000.0, (float) $lama->harga_acuan);
+        $this->assertSame(2026, (int) $lama->tahun);
+
+        // Baris tahun baru berdiri sendiri.
+        $baru = KodeBarang::where('id_barang_arkas', 'B001')->where('tahun', 2027)->first();
+        $this->assertNotNull($baru);
+        $this->assertSame('Kertas HVS 2027', $baru->nama);
+        $this->assertSame(55000.0, (float) $baru->harga_acuan);
+        $this->assertSame(2, KodeBarang::where('id_barang_arkas', 'B001')->count());
+    }
+
+    public function test_pencarian_barang_hanya_tahun_aktif_dan_entri_manual(): void
+    {
+        TahunAnggaran::create(['tahun' => 2026, 'pagu_total' => 100, 'is_active' => true, 'status_pengesahan' => 'Draft', 'referensi_tahun' => 2026]);
+
+        KodeBarang::create(['kode' => 'A-2026', 'id_barang_arkas' => 'A-2026', 'tahun' => 2026, 'nama' => 'Kertas HVS Tahun 2026', 'harga_acuan' => 1000]);
+        KodeBarang::create(['kode' => 'A-2027', 'id_barang_arkas' => 'A-2027', 'tahun' => 2027, 'nama' => 'Kertas HVS Tahun 2027', 'harga_acuan' => 2000]);
+        KodeBarang::create(['kode' => 'A-MANUAL', 'id_barang_arkas' => null, 'tahun' => null, 'nama' => 'Kertas Manual Sekolah', 'harga_acuan' => 3000]);
+
+        $user = $this->user();
+
+        $res = $this->actingAs($user)->getJson(route('api.search.barang', ['q' => 'Kertas']));
+        $res->assertOk();
+        $nama = collect($res->json('results'))->pluck('nama')->all();
+        $this->assertContains('Kertas HVS Tahun 2026', $nama);
+        $this->assertContains('Kertas Manual Sekolah', $nama);
+        $this->assertNotContains('Kertas HVS Tahun 2027', $nama);
+
+        $semua = $this->actingAs($user)->getJson(route('api.search.barang', ['q' => 'Kertas', 'semua_tahun' => 1]));
+        $semua->assertOk();
+        $namaSemua = collect($semua->json('results'))->pluck('nama')->all();
+        $this->assertContains('Kertas HVS Tahun 2027', $namaSemua);
+    }
+
+    public function test_kontrol_item_tahun_lama_tidak_berubah_setelah_sinkron_tahun_baru(): void
+    {
+        $taLama = TahunAnggaran::create(['tahun' => 2026, 'pagu_total' => 100, 'is_active' => true, 'status_pengesahan' => 'Draft', 'referensi_tahun' => 2026]);
+        $prog = MasterProgram::create(['kode' => '01.01.01', 'nama' => 'Kegiatan', 'program' => 'P', 'sub_program' => 'S', 'standar_snp' => 'P', 'level' => 4]);
+        $rek = MasterKodeRekening::create(['kode' => '5.1.02.01.01.0024', 'nama' => 'ATK', 'kategori_belanja' => 'BARANG_JASA']);
+
+        $barang2026 = KodeBarang::create([
+            'kode' => 'B001', 'id_barang_arkas' => 'B001', 'tahun' => 2026,
+            'nama' => 'Kertas HVS', 'satuan_default' => 'Rim',
+            'harga_acuan' => 1000, 'harga_max' => 1100,
+        ]);
+
+        $item = RkasItem::create([
+            'tahun_anggaran_id' => $taLama->id,
+            'master_program_id' => $prog->id,
+            'master_kode_rekening_id' => $rek->id,
+            'kode_barang_id' => $barang2026->id,
+            'uraian' => 'Kertas HVS',
+            'volume' => 1,
+            'satuan' => 'Rim',
+            'harga_satuan' => 2000, // di atas batas atas 1.100 -> MELEBIHI
+            'harga_satuan_arkas' => 1000,
+            'jumlah' => 2000,
+        ]);
+
+        $this->assertSame('MELEBIHI', $item->fresh()->kontrol);
+
+        // Tahun aktif pindah ke 2027, referensi 2027 punya batas atas jauh lebih tinggi.
+        TahunAnggaran::query()->update(['is_active' => false]);
+        TahunAnggaran::create(['tahun' => 2027, 'pagu_total' => 100, 'is_active' => true, 'status_pengesahan' => 'Draft', 'referensi_tahun' => 2027]);
+
+        $this->buatSnapshot(
+            program: [],
+            rekening: [],
+            barang: [
+                ['id_barang' => 'B001', 'kode_rekening' => '5.1.02.01.01.0024', 'nama_barang' => 'Kertas HVS', 'satuan' => 'Rim', 'kode_belanja' => 'KB', 'harga_barang' => 9000, 'batas_bawah' => 8000, 'batas_atas' => 9500, 'kategori_id' => '1', 'tahun' => 2027],
+            ],
+        );
+
+        $this->actingAs($this->user())->postJson(route('pengaturan.arkas.sinkron'), ['tahun' => 2027, 'sumber_dana_id' => 1])
+            ->assertOk();
+
+        // Penilaian item TA 2026 tetap memakai SSH 2026.
+        $this->assertSame('MELEBIHI', $item->fresh()->kontrol);
+        $barang2026->refresh();
+        $this->assertSame(1100.0, (float) $barang2026->harga_max);
+    }
+
+    public function test_tahun_anggaran_baru_memakai_referensi_tahunnya_sendiri(): void
+    {
+        $user = User::factory()->create();
+
+        $this->actingAs($user)->post(route('pengaturan.tahun.store'), [
+            'tahun' => 2028,
+            'pagu_total' => 100000000,
+        ])->assertRedirect();
+
+        $ta = TahunAnggaran::where('tahun', 2028)->first();
+        $this->assertNotNull($ta);
+        $this->assertSame(2028, (int) $ta->referensi_tahun);
+        $this->assertSame('arkas', $ta->referensi_sumber);
+    }
 }

@@ -267,8 +267,15 @@ class KatalogUpdateController extends Controller
             File::ensureDirectoryExists(dirname($safetyZip));
             $this->snapshotDbZip($safetyZip);
 
+            // Tahun referensi paket katalog. Paket lama (dari berkas xlsm) tidak
+            // memuat tahun sehingga dianggap milik TA 2026; paket baru boleh
+            // menuliskannya di manifest.
+            $tahunPaket = (int) ($manifest['tahun'] ?? 2026);
+
             // Proses upsert dalam transaksi
-            $existingIds = DB::table('kode_barang')->pluck('id_barang_arkas')->filter()->flip()->toArray();
+            $existingIds = DB::table('kode_barang')
+                ->where('tahun', $tahunPaket)
+                ->pluck('id_barang_arkas')->filter()->flip()->toArray();
             // flip untuk O(1) lookup
 
             $updated = 0;
@@ -300,6 +307,7 @@ class KatalogUpdateController extends Controller
                     $batch[] = [
                         'kode' => $kode,
                         'id_barang_arkas' => $idBarang ?: $kode,
+                        'tahun' => $tahunPaket,
                         'nama' => $nama,
                         'kode_rekening' => $kodeRek ?: null,
                         'satuan_default' => $satuan ?: null,
@@ -313,7 +321,7 @@ class KatalogUpdateController extends Controller
                     ];
                     $total++;
                     if (count($batch) >= $batchSize) {
-                        DB::table('kode_barang')->upsert($batch, ['id_barang_arkas'], ['kode', 'nama', 'kode_rekening', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'updated_at']);
+                        DB::table('kode_barang')->upsert($batch, ['id_barang_arkas', 'tahun'], ['kode', 'nama', 'kode_rekening', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'updated_at']);
                         $batch = [];
                     }
                 }
@@ -327,7 +335,7 @@ class KatalogUpdateController extends Controller
                 }
 
                 if (count($batch) > 0) {
-                    DB::table('kode_barang')->upsert($batch, ['id_barang_arkas'], ['kode', 'nama', 'kode_rekening', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'updated_at']);
+                    DB::table('kode_barang')->upsert($batch, ['id_barang_arkas', 'tahun'], ['kode', 'nama', 'kode_rekening', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'updated_at']);
                 }
                 fclose($fh);
 
@@ -433,7 +441,11 @@ class KatalogUpdateController extends Controller
             File::ensureDirectoryExists(dirname($safetyZip));
             $this->snapshotDbZip($safetyZip);
 
-            $existingIds = DB::table('kode_barang')->pluck('id_barang_arkas')->filter()->flip()->toArray();
+            $tahunPaket = (int) ($manifest['tahun'] ?? 2026);
+
+            $existingIds = DB::table('kode_barang')
+                ->where('tahun', $tahunPaket)
+                ->pluck('id_barang_arkas')->filter()->flip()->toArray();
             $updated = 0;
             $inserted = 0;
             $total = 0;
@@ -461,7 +473,7 @@ class KatalogUpdateController extends Controller
                         $inserted++;
                     }
                     $batch[] = [
-                        'kode' => $kode, 'id_barang_arkas' => $idBarang ?: $kode, 'nama' => $nama,
+                        'kode' => $kode, 'id_barang_arkas' => $idBarang ?: $kode, 'tahun' => $tahunPaket, 'nama' => $nama,
                         'kode_rekening' => $kodeRek ?: null, 'satuan_default' => $satuan ?: null,
                         'harga_acuan' => (float) $hargaAcuan, 'harga_min' => (float) $hargaMin, 'harga_max' => (float) $hargaMax,
                         'kode_belanja' => $kodeBelanja ?: null, 'kategori' => $kategori ?: null,
@@ -469,12 +481,12 @@ class KatalogUpdateController extends Controller
                     ];
                     $total++;
                     if (count($batch) >= $batchSize) {
-                        DB::table('kode_barang')->upsert($batch, ['id_barang_arkas'], ['kode', 'nama', 'kode_rekening', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'updated_at']);
+                        DB::table('kode_barang')->upsert($batch, ['id_barang_arkas', 'tahun'], ['kode', 'nama', 'kode_rekening', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'updated_at']);
                         $batch = [];
                     }
                 }
                 if (count($batch) > 0) {
-                    DB::table('kode_barang')->upsert($batch, ['id_barang_arkas'], ['kode', 'nama', 'kode_rekening', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'updated_at']);
+                    DB::table('kode_barang')->upsert($batch, ['id_barang_arkas', 'tahun'], ['kode', 'nama', 'kode_rekening', 'satuan_default', 'harga_acuan', 'harga_min', 'harga_max', 'kode_belanja', 'kategori', 'updated_at']);
                 }
                 fclose($fh);
                 KatalogMeta::create([

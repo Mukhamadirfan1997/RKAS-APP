@@ -82,7 +82,7 @@ class DataUjiSeeder extends Seeder
         ];
 
         foreach ($barangs as $brg) {
-            KodeBarang::firstOrCreate(['kode' => $brg['kode']], $brg);
+            KodeBarang::firstOrCreate(['kode' => $brg['kode']], $brg + ['tahun' => 2026]);
         }
 
         // 5. Satu item RKAS contoh (11 bulan x 13 dus)

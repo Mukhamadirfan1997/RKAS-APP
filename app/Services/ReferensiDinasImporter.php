@@ -7,6 +7,7 @@ use App\Models\MasterKodeRekening;
 use App\Models\MasterProgram;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Menerapkan hasil pemeriksaan "Referensi ARKAS dari Dinas Pendidikan"
@@ -165,15 +166,28 @@ class ReferensiDinasImporter
                 continue;
             }
 
-            $diperbarui += DB::table('kode_barang')
+            $query = DB::table('kode_barang')
                 ->where('nama', $nama)
-                ->where('kode_rekening', $rekening)
-                ->update([
-                    'harga_acuan' => $harga['harga_acuan'],
-                    'harga_min' => $harga['harga_min'],
-                    'harga_max' => $harga['harga_max'],
-                    'updated_at' => now(),
-                ]);
+                ->where('kode_rekening', $rekening);
+
+            // Referensi Dinas = TA 2026; jangan menyentuh baris tahun lain
+            // (kolom `tahun` baru ada setelah migrasi referensi per tahun).
+            try {
+                if (Schema::hasColumn('kode_barang', 'tahun')) {
+                    $query->where(function ($q) {
+                        $q->where('tahun', 2026)->orWhereNull('tahun');
+                    });
+                }
+            } catch (\Throwable) {
+                // biarkan: instalasi sangat lama tanpa dukungan schema check
+            }
+
+            $diperbarui += $query->update([
+                'harga_acuan' => $harga['harga_acuan'],
+                'harga_min' => $harga['harga_min'],
+                'harga_max' => $harga['harga_max'],
+                'updated_at' => now(),
+            ]);
         }
 
         return $diperbarui;

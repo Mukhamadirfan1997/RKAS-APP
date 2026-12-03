@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\KatalogMeta;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Impor katalog "Referensi Barang Jasa & Barang Modal" dari Dinas Pendidikan
@@ -31,7 +32,24 @@ class ReferensiKatalogImporter
 
     public const BERKAS = 'seeders/data/referensi-katalog-jasa-modal-2026-11.json';
 
+    /** Tahun anggaran berkas referensi Dinas yang dipakai (TA 2026). */
+    public const TAHUN_REFERENSI = 2026;
+
     public function __construct(protected KatalogRekeningResolver $resolver) {}
+
+    /**
+     * Kolom `kode_barang.tahun` baru ada setelah migrasi referensi per tahun.
+     * Sebagian pemanggil berjalan dari migrasi yang lebih lama, jadi tulis
+     * kolom ini hanya bila memang tersedia.
+     */
+    protected function adaKolomTahun(): bool
+    {
+        try {
+            return Schema::hasColumn('kode_barang', 'tahun');
+        } catch (\Throwable) {
+            return false;
+        }
+    }
 
     public function pathBerkas(?string $berkas = null): string
     {
@@ -189,6 +207,12 @@ class ReferensiKatalogImporter
                 'created_at' => now(),
                 'updated_at' => now(),
             ];
+            // Berkas referensi Dinas yang dipakai adalah TA 2026. Nilai `tahun`
+            // hanya ditulis bila kolomnya sudah ada (impor bisa berjalan dari
+            // migrasi lama yang dieksekusi sebelum migrasi referensi per tahun).
+            if ($this->adaKolomTahun()) {
+                $baru[count($baru) - 1]['tahun'] = self::TAHUN_REFERENSI;
+            }
             $hasil['baru']++;
 
             if (! $ujiCoba && count($baru) >= 200) {

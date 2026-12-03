@@ -376,11 +376,13 @@ class RkasController extends Controller
             $hargaSatuan = (float) $validated['harga_satuan'];
             $totalJumlah = $totalVolume * $hargaSatuan;
 
-            // harga_satuan_arkas diambil dari harga_acuan katalog, bukan input user (fix kontrol SELISIH)
+            // harga_satuan_arkas diambil dari acuan katalog, bukan input user
+            // (fix kontrol SELISIH). Acuan efektif = harga_acuan; bila ARKAS
+            // hanya mengisi batas atas (banyak buku 2027), batas atas dipakai.
             $hargaSatuanArkas = 0;
             if (! empty($validated['kode_barang_id'])) {
                 $barang = KodeBarang::find($validated['kode_barang_id']);
-                $hargaSatuanArkas = $barang ? (float) $barang->harga_acuan : 0;
+                $hargaSatuanArkas = $barang ? $barang->acuan_efektif : 0;
             }
 
             $maxNoUrut = (int) RkasItem::where('tahun_anggaran_id', $tahunAnggaran->id)->max('no_urut');
@@ -482,11 +484,12 @@ class RkasController extends Controller
             $hargaSatuan = (float) $validated['harga_satuan'];
             $totalJumlah = $totalVolume * $hargaSatuan;
 
-            // harga_satuan_arkas diambil dari harga_acuan katalog, bukan input user
+            // harga_satuan_arkas diambil dari acuan katalog, bukan input user
+            // (lihat store(): batas atas dipakai bila harga acuan kosong).
             $hargaSatuanArkas = 0;
             if (! empty($validated['kode_barang_id'])) {
                 $barang = KodeBarang::find($validated['kode_barang_id']);
-                $hargaSatuanArkas = $barang ? (float) $barang->harga_acuan : 0;
+                $hargaSatuanArkas = $barang ? $barang->acuan_efektif : 0;
             }
 
             $item->update([

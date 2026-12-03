@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\AuditLog;
+use App\Models\KodeBarang;
 use App\Models\PengaturanSekolah;
 use App\Models\RkasItem;
 use App\Models\TahunAnggaran;
@@ -105,7 +106,15 @@ class PengaturanController extends Controller
         $daftarTahun = TahunAnggaran::orderBy('tahun', 'desc')->get();
         $user = auth()->user();
 
-        return view('pengaturan.tahun', compact('sekolah', 'tahunAnggaran', 'daftarTahun', 'user'));
+        // Jumlah katalog per tahun referensi: dipakai halaman Tahun Anggaran
+        // untuk menandai TA yang katalognya belum disinkronkan dari ARKAS.
+        $katalogTahun = KodeBarang::query()
+            ->whereNotNull('tahun')
+            ->selectRaw('tahun, count(*) as jumlah')
+            ->groupBy('tahun')
+            ->pluck('jumlah', 'tahun');
+
+        return view('pengaturan.tahun', compact('sekolah', 'tahunAnggaran', 'daftarTahun', 'user', 'katalogTahun'));
     }
 
     public function updateSekolah(Request $request)
@@ -372,6 +381,11 @@ class PengaturanController extends Controller
             'pagu_tahap2' => $paguT2,
             'is_active' => false,
             'status_pengesahan' => 'Draft',
+            // Referensi katalog yang dipakai TA ini. Bila master belum punya
+            // katalog tahun tersebut, operator diarahkan sinkron dari ARKAS
+            // (halaman Sinkron ARKAS) sebelum mengisi anggaran.
+            'referensi_tahun' => (int) $validated['tahun'],
+            'referensi_sumber' => 'arkas',
         ]);
 
         if (! empty($validated['copy_from'])) {
