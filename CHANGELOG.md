@@ -2,6 +2,25 @@
 
 Semua perubahan penting aplikasi dicatat di sini. Versi terbaru di paling atas.
 
+## [1.9.2] - 2026-12-04
+
+### Ditambahkan
+- **Filter tahun pada Master Data > Barang** - pilih "Semua Tahun", "Katalog 2026", "Katalog 2027", atau "Entri manual" (barang ketikan sekolah yang berlaku semua tahun). Tiap baris menampilkan chip asal referensinya.
+- **Status referensi per baris di Lembar Kerja** - di atas tabel muncul ringkasan "Terbaru / Referensi lama / Tanpa katalog / Manual / Sudah ditinjau", dan setiap baris anggaran diberi chip: hijau *Referensi terbaru*, amber *Referensi lama* (bisa diklik langsung menuju Penyesuaian Referensi), biru *Sudah ditinjau*, abu *Entri manual* / *Tanpa katalog*.
+- **Pencarian pada modal "Cari padanan"** - kolom ketik bebas (nama barang, kode barang, atau kode rekening; beberapa kata dengan urutan bebas) dan centang **"Hanya rekening <kode item>"** yang aktif secara bawaan, sehingga saran yang muncul memang satu rekening belanja. Bila rekening item belum punya katalog tahun referensi, saringan otomatis dibuka ke semua rekening disertai catatan - tidak ada data yang diubah.
+
+### Catatan
+- Lembar kerja tahun anggaran yang belum punya anggaran menampilkan pesan "Belum ada anggaran diinput pada tahun ini", bukan lagi "semua sudah sesuai".
+
+## [1.9.1] - 2026-12-03
+
+### Ditambahkan
+- **Referensi katalog per tahun anggaran** - katalog barang sekarang menyimpan tahun referensi, sehingga harga acuan/SSH item tahun lama tidak ikut berubah saat referensi tahun baru masuk. Entri manual sekolah tetap berlaku untuk semua tahun.
+- **Halaman Penyesuaian Referensi** (menu profil > Kerja Harian) - melihat item yang belum cocok dengan katalog tahun anggaran aktif, mencari padanan, memakai harga acuan baru, menandai item yang sengaja dipertahankan, atau melepas tautan katalog. Tersedia **padanan massal** dengan pratinjau dan backup otomatis.
+- **Laporan Kesesuaian Referensi** dalam bentuk PDF dan Excel.
+
+### Catatan
+- Harga anggaran yang sudah diinput **tidak pernah** diubah diam-diam: hanya berubah bila operator menekan "Pakai acuan". Ketidakcocokan referensi bersifat peringatan dan **tidak memblokir pengesahan RKAS**.
 ## [1.9.0] - 2026-12-02
 
 ### Ditambahkan
