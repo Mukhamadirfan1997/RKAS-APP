@@ -228,6 +228,50 @@
         </div>
 
         @php
+            $refCocok = $referensiRingkas[\App\Services\PenyesuaianReferensiService::COCOK] ?? 0;
+            $refLama = $referensiRingkas[\App\Services\PenyesuaianReferensiService::KATALOG_TAHUN_LAIN] ?? 0;
+            $refTanpa = $referensiRingkas[\App\Services\PenyesuaianReferensiService::TANPA_KATALOG] ?? 0;
+            $refManual = $referensiRingkas[\App\Services\PenyesuaianReferensiService::MANUAL] ?? 0;
+            $refDitandai = $referensiRingkas['ditandai'] ?? 0;
+            $refPerluTinjau = max(0, ($refLama + $refTanpa) - $refDitandai);
+            $refTotal = $refCocok + $refLama + $refTanpa + $refManual;
+        @endphp
+        <div class="px-5 lg:px-6 py-2.5 border-b border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] bg-slate-50/60 dark:bg-slate-800/30">
+            <span class="font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">Status referensi {{ $tahunReferensi }}</span>
+            @if($refTotal > 0)
+            <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400 font-semibold" title="Kode barang sudah memakai katalog tahun referensi {{ $tahunReferensi }}">
+                <span class="w-1 h-1 rounded-full bg-emerald-500"></span>Terbaru {{ $refCocok }}
+            </span>
+            <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-400 font-semibold" title="Kode barang masih memakai katalog tahun lain (referensi lama)">
+                <span class="w-1 h-1 rounded-full bg-amber-500"></span>Referensi lama {{ $refLama }}
+            </span>
+            <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-700/50 dark:text-slate-300 font-semibold" title="Item tanpa tautan katalog">
+                Tanpa katalog {{ $refTanpa }}
+            </span>
+            @if($refManual > 0)
+                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 dark:bg-slate-700/50 dark:text-slate-300 font-semibold" title="Entri manual sekolah (berlaku semua tahun)">
+                    Manual {{ $refManual }}
+                </span>
+            @endif
+            @if($refDitandai > 0)
+                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300 font-semibold" title="Sudah diperiksa dan sengaja dipertahankan">
+                    Sudah ditinjau {{ $refDitandai }}
+                </span>
+            @endif
+            @endif
+            @if($refTotal === 0)
+                <span class="ml-auto font-semibold text-slate-500 dark:text-slate-400">Belum ada anggaran diinput pada tahun ini</span>
+            @elseif($refPerluTinjau > 0)
+                <a href="{{ route('penyesuaian.index', ['tahun' => $tahunAnggaran->tahun, 'status' => 'perlu_tindakan']) }}" class="ml-auto inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-400 hover:underline" title="Buka halaman Penyesuaian Referensi">
+                    {{ $refPerluTinjau }} item perlu ditinjau
+                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+                </a>
+            @else
+                <span class="ml-auto font-semibold text-emerald-700 dark:text-emerald-400">Semua kode sudah sesuai referensi {{ $tahunReferensi }}</span>
+            @endif
+        </div>
+
+        @php
             // Sudah di-sort natural program→rekening→no_urut di controller sebelum paginate; paginator hanya slice halaman
             $itemsFlat = $items->getCollection();
         @endphp
@@ -269,6 +313,39 @@
                                 @if($item->keterangan_kustom)
                                     <div class="inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20">
                                         📌 {{ $item->keterangan_kustom }}
+                                    </div>
+                                @endif
+                                {{-- Status referensi katalog: terbaru (tahun referensi) vs masih referensi lama --}}
+                                @php $refStatus = $item->status_referensi ?? null; @endphp
+                                @if($refStatus === \App\Services\PenyesuaianReferensiService::COCOK)
+                                    <div class="mt-1">
+                                        <span title="Kode barang memakai katalog {{ $item->tahun_katalog }} — sama dengan tahun referensi aktif" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-400">
+                                            <span class="w-1 h-1 rounded-full bg-emerald-500"></span>✓ {{ $item->label_referensi }}
+                                        </span>
+                                    </div>
+                                @elseif($refStatus === \App\Services\PenyesuaianReferensiService::KATALOG_TAHUN_LAIN && $item->perlu_tinjau)
+                                    <div class="mt-1">
+                                        <span title="Kode masih referensi {{ $item->tahun_katalog }}, sudah diperiksa & sengaja dipertahankan{{ $item->catatan_referensi ? ' — '.$item->catatan_referensi : '' }}" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 dark:bg-blue-500/10 dark:text-blue-300">
+                                            ✓ Sudah ditinjau
+                                        </span>
+                                    </div>
+                                @elseif($refStatus === \App\Services\PenyesuaianReferensiService::KATALOG_TAHUN_LAIN)
+                                    <div class="mt-1">
+                                        <a href="{{ route('penyesuaian.index', ['tahun' => $tahunAnggaran->tahun, 'q' => $item->uraian]) }}" title="Kode masih memakai referensi {{ $item->tahun_katalog }}; katalog {{ $tahunReferensi }} sudah tersedia. Klik untuk meninjau padanannya." class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 dark:bg-amber-500/10 dark:text-amber-300 hover:underline">
+                                            <span class="w-1 h-1 rounded-full bg-amber-500"></span>⚠ {{ $item->label_referensi }}
+                                        </a>
+                                    </div>
+                                @elseif($refStatus === \App\Services\PenyesuaianReferensiService::MANUAL)
+                                    <div class="mt-1">
+                                        <span title="Entri manual sekolah — berlaku untuk semua tahun" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-700/50 dark:text-slate-300">
+                                            {{ $item->label_referensi }}
+                                        </span>
+                                    </div>
+                                @elseif($refStatus === \App\Services\PenyesuaianReferensiService::TANPA_KATALOG)
+                                    <div class="mt-1">
+                                        <span title="Item ini tidak tertaut katalog barang; KONTROL otomatis OK" class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-500 dark:bg-slate-700/50 dark:text-slate-400">
+                                            Tanpa katalog
+                                        </span>
                                     </div>
                                 @endif
                             </td>

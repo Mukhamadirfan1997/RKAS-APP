@@ -34,6 +34,37 @@ class PenyesuaianReferensiService
 
     public const MANUAL = 'manual';
 
+    /**
+     * Status satu baris anggaran terhadap referensi katalog tahun anggaran.
+     * Dipakai bersama oleh halaman Penyesuaian Referensi dan lembar kerja
+     * (agar keduanya tidak pernah berbeda aturan).
+     */
+    public static function statusBarang(?KodeBarang $barang, ?int $refTahun): string
+    {
+        if (! $barang) {
+            return self::TANPA_KATALOG;
+        }
+        if ($barang->tahun === null) {
+            return self::MANUAL;
+        }
+        if ($refTahun === null) {
+            return self::COCOK;
+        }
+
+        return (int) $barang->tahun === (int) $refTahun ? self::COCOK : self::KATALOG_TAHUN_LAIN;
+    }
+
+    /** Label pendek untuk badge di lembar kerja. */
+    public static function labelStatus(string $status, ?int $tahunKatalog = null, ?int $refTahun = null): string
+    {
+        return match ($status) {
+            self::COCOK => 'Referensi terbaru'.($tahunKatalog ? ' '.$tahunKatalog : ''),
+            self::KATALOG_TAHUN_LAIN => 'Referensi lama'.($tahunKatalog ? ' '.$tahunKatalog : ''),
+            self::MANUAL => 'Entri manual',
+            default => 'Tanpa katalog',
+        };
+    }
+
     public function __construct(protected ?TahunAnggaran $tahun = null) {}
 
     public function tahun(): TahunAnggaran
@@ -103,12 +134,8 @@ class PenyesuaianReferensiService
 
             if ($item->kode_barang_id === null || ! $barang) {
                 $kodeStatus = self::TANPA_KATALOG;
-            } elseif ($barang->tahun === null) {
-                $kodeStatus = self::MANUAL;
-            } elseif ((int) $barang->tahun === $refTahun) {
-                $kodeStatus = self::COCOK;
             } else {
-                $kodeStatus = self::KATALOG_TAHUN_LAIN;
+                $kodeStatus = self::statusBarang($barang, $refTahun);
             }
 
             $batasAtas = (float) ($barang->harga_max ?? 0);

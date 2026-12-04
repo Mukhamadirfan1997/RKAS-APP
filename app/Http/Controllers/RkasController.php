@@ -10,6 +10,7 @@ use App\Models\PengaturanSekolah;
 use App\Models\RkasItem;
 use App\Models\RkasItemBulan;
 use App\Models\TahunAnggaran;
+use App\Services\PenyesuaianReferensiService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\LengthAwarePaginator;
@@ -145,6 +146,17 @@ class RkasController extends Controller
         // Ambil semua item terfilter untuk sorting natural + totals, lalu paginate manual agar urut program→rekening→no_urut benar lintas halaman
         $filteredAll = $query->get();
 
+        // Status referensi katalog per baris — memakai aturan yang sama dengan
+        // halaman Penyesuaian Referensi (satu sumber kebenaran).
+        $tahunReferensi = (int) ($tahunAnggaran->referensi_tahun ?: $tahunAnggaran->tahun);
+        $filteredAll->each(function ($item) use ($tahunReferensi) {
+            $status = PenyesuaianReferensiService::statusBarang($item->barang, $tahunReferensi);
+            $tahunKatalog = $item->barang?->tahun !== null ? (int) $item->barang->tahun : null;
+            $item->status_referensi = $status;
+            $item->tahun_katalog = $tahunKatalog;
+            $item->label_referensi = PenyesuaianReferensiService::labelStatus($status, $tahunKatalog, $tahunReferensi);
+        });
+
         // Attach monthly volume and amount if specific month is selected (untuk semua terfilter, sebelum paginate agar badge & sort benar)
         if ($selectedBulan > 0) {
             $filteredAll->each(function ($item) use ($selectedBulan) {
@@ -157,7 +169,22 @@ class RkasController extends Controller
         $totalFiltered = $filteredAll->sum(fn ($i) => (float) ($selectedBulan > 0 ? ($i->jumlah_bulan ?? 0) : $i->jumlah_koreksi));
 
         // Calculate total summary (grand — tidak terpengaruh pagination, dipakai footer & badge Tahap)
-        $allItems = RkasItem::where('tahun_anggaran_id', $tahunAnggaran->id)->with('alokasiBulan')->get();
+        $allItems = RkasItem::where('tahun_anggaran_id', $tahunAnggaran->id)->with(['alokasiBulan', 'barang'])->get();
+
+        // Ringkasan status referensi seluruh item tahun anggaran ini (badge di kepala tabel).
+        $referensiRingkas = [
+            PenyesuaianReferensiService::COCOK => 0,
+            PenyesuaianReferensiService::KATALOG_TAHUN_LAIN => 0,
+            PenyesuaianReferensiService::TANPA_KATALOG => 0,
+            PenyesuaianReferensiService::MANUAL => 0,
+            'ditandai' => 0,
+        ];
+        foreach ($allItems as $itemRef) {
+            $referensiRingkas[PenyesuaianReferensiService::statusBarang($itemRef->barang, $tahunReferensi)]++;
+            if ($itemRef->perlu_tinjau) {
+                $referensiRingkas['ditandai']++;
+            }
+        }
         $totalSudahDianggarkan = $allItems->sum('jumlah');
         $totalSudahKoreksi = $allItems->sum(fn ($i) => (float) $i->jumlah_koreksi);
         $sisaPagu = ($tahunAnggaran->pagu_total ?? 0) - $totalSudahDianggarkan;
@@ -235,7 +262,9 @@ class RkasController extends Controller
             'totalFiltered',
             'sisaPagu',
             'grandTahap1Jumlah',
-            'grandTahap2Jumlah'
+            'grandTahap2Jumlah',
+            'tahunReferensi',
+            'referensiRingkas'
         ));
     }
 

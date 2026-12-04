@@ -7,8 +7,10 @@ use App\Models\KodeBarang;
 use App\Models\MasterKodeRekening;
 use App\Models\MasterProgram;
 use App\Models\RkasItem;
+use App\Models\RkasItemBulan;
 use App\Models\TahunAnggaran;
 use App\Models\User;
+use App\Services\KesiapanRkasService;
 use App\Services\PenyesuaianReferensiService;
 use Database\Seeders\DataUjiSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -243,7 +245,7 @@ class PenyesuaianReferensiTest extends TestCase
         $this->item('Kertas HVS A4', 60000, $lama);
         $this->item('Uraian tanpa katalog', 10000, null);
 
-        $kesiapan = (new \App\Services\KesiapanRkasService($this->ta))->evaluasi();
+        $kesiapan = (new KesiapanRkasService($this->ta))->evaluasi();
 
         $this->assertSame(2, $kesiapan['peringatan_referensi']['belum_ditinjau']);
         $this->assertSame(1, $kesiapan['peringatan_referensi']['katalog_tahun_lain']);
@@ -264,5 +266,62 @@ class PenyesuaianReferensiTest extends TestCase
         // Bila harga acuan terisi, acuan efektif memakai harga acuan.
         $barang->update(['harga_acuan' => 46000]);
         $this->assertSame(46000.0, (float) $barang->fresh()->acuan_efektif);
+    }
+
+    public function test_lembar_kerja_menampilkan_status_referensi_per_baris_dan_ringkasan(): void
+    {
+        // Bersihkan item bawaan seeder agar hitungan ringkasan pasti.
+        RkasItemBulan::whereIn('rkas_item_id', RkasItem::where('tahun_anggaran_id', $this->ta->id)->pluck('id'))->delete();
+        RkasItem::where('tahun_anggaran_id', $this->ta->id)->delete();
+
+        $terbaru = $this->barang('Spidol Whiteboard', 2026, 12000, $this->rekening->kode);
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $manual = $this->barang('Lemari Kayu Sekolah', null, 900000, $this->rekening->kode);
+
+        $this->item('Spidol Whiteboard', 12000, $terbaru);
+        $this->item('Kertas HVS A4', 55000, $lama);
+        $this->item('Lemari Kayu Sekolah', 900000, $manual);
+        $this->item('Uraian tanpa katalog', 10000, null);
+
+        $res = $this->get(route('rkas.index'));
+        $res->assertOk();
+
+        // Ringkasan kepala tabel (4 item: 1 terbaru, 1 referensi lama, 1 manual, 1 tanpa katalog).
+        $res->assertSee('Status referensi 2026');
+        $res->assertSee('Terbaru 1');
+        $res->assertSee('Referensi lama 1');
+        $res->assertSee('Tanpa katalog 1');
+        $res->assertSee('Manual 1');
+        $res->assertSee('2 item perlu ditinjau'); // referensi lama + tanpa katalog
+
+        // Badge per baris.
+        $res->assertSee('Referensi terbaru 2026');
+        $res->assertSee('Referensi lama 2027');
+        $res->assertSee('Entri manual');
+        $res->assertSee('Tanpa katalog');
+
+        // Tautan ke halaman Penyesuaian Referensi membawa tahun anggaran.
+        $res->assertSee(e(route('penyesuaian.index', ['tahun' => $this->ta->tahun, 'status' => 'perlu_tindakan'])), false);
+    }
+
+    public function test_lembar_kerja_tahun_tanpa_item_tidak_menyatakan_semua_sesuai(): void
+    {
+        $this->item('Spidol Whiteboard', 12000, $this->barang('Spidol Whiteboard', 2026, 12000, $this->rekening->kode));
+
+        $lain = TahunAnggaran::create([
+            'tahun' => 2028,
+            'sumber_dana' => 'BOSP REGULER',
+            'pagu_total' => 0,
+            'pagu_tahap1' => 0,
+            'pagu_tahap2' => 0,
+            'is_active' => false,
+            'status_pengesahan' => 'Draft',
+            'referensi_tahun' => 2028,
+        ]);
+
+        $res = $this->get(route('rkas.index', ['tahun' => $lain->tahun]));
+        $res->assertOk();
+        $res->assertSee('Belum ada anggaran diinput pada tahun ini');
+        $res->assertDontSee('Semua kode sudah sesuai referensi');
     }
 }
