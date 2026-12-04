@@ -209,6 +209,72 @@ class PenyesuaianReferensiTest extends TestCase
         $this->assertNotContains($lama->id, $ids);
     }
 
+    public function test_kandidat_bisa_dicari_bebas_dan_disaring_kode_rekening(): void
+    {
+        $rekItem = $this->rekening->kode;
+        $rekLain = '5.1.99.99.0001';
+
+        $spidolRekItem = $this->barang('Spidol Whiteboard Snowman', 2026, 12000, $rekItem);
+        $spidolRekLain = $this->barang('Spidol Whiteboard Boardmarker', 2026, 15000, $rekLain);
+        $kertas = $this->barang('Kertas HVS A4 80 gram', 2026, 55000, $rekItem);
+        $lama = $this->barang('Spidol Whiteboard Snowman', 2027, 11000, $rekItem);
+
+        $item = $this->item('Spidol Whiteboard Snowman', 12000, $lama);
+
+        // Saringan "hanya rekening item": kandidat rekening lain tidak muncul.
+        $res = $this->getJson(route('penyesuaian.kandidat', $item->id).'?hanya_rekening=1');
+        $res->assertOk();
+        $res->assertJsonPath('rekening', $rekItem);
+        $ids = collect($res->json('hasil'))->pluck('id')->all();
+        $this->assertContains($spidolRekItem->id, $ids);
+        $this->assertNotContains($spidolRekLain->id, $ids);
+        $this->assertNotContains($lama->id, $ids);
+
+        // Tanpa saringan rekening, kata kunci bebas menemukan rekening lain.
+        $res = $this->getJson(route('penyesuaian.kandidat', $item->id).'?q=boardmarker&hanya_rekening=0');
+        $ids = collect($res->json('hasil'))->pluck('id')->all();
+        $this->assertContains($spidolRekLain->id, $ids);
+        $this->assertNotContains($spidolRekItem->id, $ids);
+        $this->assertNotContains($lama->id, $ids);
+
+        // Kata kunci boleh berupa potongan kode rekening (pola pencarian form tambah).
+        $res = $this->getJson(route('penyesuaian.kandidat', $item->id).'?q=5.1.99.99&hanya_rekening=0');
+        $ids = collect($res->json('hasil'))->pluck('id')->all();
+        $this->assertSame([$spidolRekLain->id], $ids);
+
+        // Beberapa kata, urutan bebas.
+        $res = $this->getJson(route('penyesuaian.kandidat', $item->id).'?q=a4%20kertas');
+        $ids = collect($res->json('hasil'))->pluck('id')->all();
+        $this->assertContains($kertas->id, $ids);
+        $this->assertNotContains($spidolRekItem->id, $ids);
+        $this->assertNotContains($spidolRekLain->id, $ids);
+
+        // Tidak ada hasil: jumlah 0 dan daftar kosong.
+        $res = $this->getJson(route('penyesuaian.kandidat', $item->id).'?q=tidakadayangcocok');
+        $res->assertJsonPath('total', 0);
+        $this->assertSame([], $res->json('hasil'));
+    }
+
+    public function test_kandidat_mengutamakan_rekening_item_di_urutan_atas(): void
+    {
+        $rekItem = $this->rekening->kode;
+        $rekLain = '5.1.99.99.0002';
+
+        // Nama sama; yang rekeningnya sama harus tampil lebih dulu.
+        $this->barang('Map Plastik Bening', 2026, 5000, $rekLain);
+        $sama = $this->barang('Map Plastik Bening', 2026, 4500, $rekItem);
+        $item = $this->item('Map Plastik Bening', 5000);
+
+        $res = $this->getJson(route('penyesuaian.kandidat', $item->id).'?q=map%20plastik&hanya_rekening=0');
+        $hasil = $res->json('hasil');
+
+        $this->assertNotEmpty($hasil);
+        $this->assertSame($sama->id, $hasil[0]['id']);
+        $this->assertTrue($hasil[0]['rekening_sama']);
+        $this->assertSame($rekLain, $hasil[1]['kode_rekening']);
+        $this->assertFalse($hasil[1]['rekening_sama']);
+    }
+
     public function test_rkas_disahkan_menolak_perubahan_referensi(): void
     {
         $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);

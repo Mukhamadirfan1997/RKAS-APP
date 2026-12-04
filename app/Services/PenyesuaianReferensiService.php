@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\KodeBarang;
 use App\Models\RkasItem;
 use App\Models\TahunAnggaran;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
@@ -206,31 +207,17 @@ class PenyesuaianReferensiService
     /**
      * Kandidat katalog tahun referensi untuk satu item (dipakai modal).
      *
+     * Pencarian mengikuti pola live search form tambah anggaran: kata kunci
+     * bebas (boleh beberapa kata, urutan bebas, mencocokkan nama / kode barang /
+     * kode rekening), selalu dibatasi ke katalog tahun referensi (katalog
+     * terbaru). `$hanyaRekening` menyaring ke kode rekening item agar saran yang
+     * muncul benar-benar satu rekening belanja.
+     *
      * @return array<int, array<string, mixed>>
      */
-    public function kandidat(RkasItem $item, int $batas = 15): array
+    public function kandidat(RkasItem $item, int $batas = 20, ?string $cari = null, bool $hanyaRekening = false): array
     {
-        $refTahun = $this->tahunReferensi();
-        $rekening = trim((string) ($item->kodeRekening->kode ?? ''));
-
-        $query = KodeBarang::query()->where('tahun', $refTahun);
-
-        $kata = collect(preg_split('/\s+/', Str::lower((string) ($item->barang->nama ?? $item->uraian))))
-            ->filter(fn ($t) => mb_strlen($t) >= 2)
-            ->take(5)
-            ->values();
-
-        if ($kata->isNotEmpty()) {
-            $query->where(function ($q) use ($kata) {
-                foreach ($kata as $t) {
-                    $q->where('nama', 'like', '%'.$t.'%');
-                }
-            });
-        }
-
-        return $query
-            ->orderByRaw('CASE WHEN kode_rekening = ? THEN 0 ELSE 1 END', [$rekening])
-            ->orderBy('nama')
+        return $this->queryKandidat($item, $cari, $hanyaRekening)
             ->limit($batas)
             ->get()
             ->map(fn (KodeBarang $b) => [
@@ -241,9 +228,68 @@ class PenyesuaianReferensiService
                 'kode_rekening' => $b->kode_rekening,
                 'harga_acuan' => $b->acuan_efektif,
                 'batas_atas' => (float) $b->harga_max,
-                'rekening_sama' => trim((string) $b->kode_rekening) === $rekening,
+                'rekening_sama' => trim((string) $b->kode_rekening) === trim((string) ($item->kodeRekening->kode ?? '')),
             ])
             ->all();
+    }
+
+    /** Jumlah kandidat (tanpa batas) untuk ditampilkan di kepala modal. */
+    public function jumlahKandidat(RkasItem $item, ?string $cari = null, bool $hanyaRekening = false): int
+    {
+        return $this->queryKandidat($item, $cari, $hanyaRekening)->count();
+    }
+
+    /**
+     * Query dasar kandidat (dipakai kandidat() & jumlahKandidat()).
+     *
+     * @return Builder<KodeBarang>
+     */
+    private function queryKandidat(RkasItem $item, ?string $cari, bool $hanyaRekening)
+    {
+        $refTahun = $this->tahunReferensi();
+        $rekening = trim((string) ($item->kodeRekening->kode ?? ''));
+
+        $query = KodeBarang::query()->where('tahun', $refTahun);
+
+        if ($hanyaRekening && $rekening !== '') {
+            $query->where('kode_rekening', $rekening);
+        }
+
+        $kataKunci = $cari !== null && trim($cari) !== ''
+            ? trim($cari)
+            : (string) ($item->barang->nama ?? $item->uraian);
+
+        // Pisahkan kata; buang wildcard agar '%'/'_' tidak menjadi pola aneh.
+        $kata = collect(preg_split('/\s+/', $kataKunci, -1, PREG_SPLIT_NO_EMPTY))
+            ->map(fn ($t) => trim(str_replace(['%', '_'], '', Str::lower($t))))
+            ->filter(fn ($t) => mb_strlen($t) >= 2)
+            ->take(6)
+            ->values();
+
+        if ($kata->isNotEmpty()) {
+            // AND antar kata, OR antar kolom: semua kata harus muncul.
+            $query->where(function ($q) use ($kata) {
+                foreach ($kata as $t) {
+                    $q->where(function ($w) use ($t) {
+                        $w->whereRaw('LOWER(nama) LIKE ?', ['%'.$t.'%'])
+                            ->orWhereRaw('LOWER(kode) LIKE ?', ['%'.$t.'%'])
+                            ->orWhere('kode_rekening', 'like', '%'.$t.'%');
+                    });
+                }
+            });
+        }
+
+        // Rekening item lebih dulu, lalu yang berawalan kata kunci pertama.
+        $utama = (string) ($kata->first() ?? '');
+        $query->orderByRaw('CASE WHEN kode_rekening = ? THEN 0 ELSE 1 END', [$rekening]);
+        if ($utama !== '') {
+            $query->orderByRaw(
+                'CASE WHEN LOWER(nama) LIKE ? THEN 0 WHEN LOWER(nama) LIKE ? THEN 1 ELSE 2 END',
+                [$utama.'%', '% '.$utama.'%']
+            );
+        }
+
+        return $query->orderBy('nama')->orderBy('id');
     }
 
     /**

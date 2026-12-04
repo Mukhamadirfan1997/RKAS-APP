@@ -234,17 +234,47 @@
     {{-- Modal pencarian padanan --}}
     <div x-show="modal" x-cloak class="fixed inset-0 z-50 flex items-start justify-center bg-slate-900/50 p-4 overflow-y-auto">
         <div class="bg-white dark:bg-slate-800 rounded-2xl shadow-2xl w-full max-w-3xl mt-10" @click.outside="modal = false">
-            <div class="px-5 py-3 border-b border-slate-200 dark:border-slate-700/60 flex items-center justify-between">
-                <div>
+            <div class="px-5 py-3 border-b border-slate-200 dark:border-slate-700/60 flex items-start justify-between gap-3">
+                <div class="min-w-0">
                     <div class="text-sm font-bold text-slate-800 dark:text-white">Cari katalog referensi {{ $data['tahun_referensi'] }}</div>
                     <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[520px]" x-text="judul"></div>
                 </div>
                 <button type="button" @click="modal = false" class="text-slate-400 hover:text-slate-600 text-xl leading-none">&times;</button>
             </div>
-            <div class="p-4 max-h-[60vh] overflow-y-auto">
-                <div x-show="memuat" class="text-xs text-slate-500 dark:text-slate-400">Memuat kandidat…</div>
+
+            {{-- Pencarian bebas + saringan rekening, pola sama dengan form tambah anggaran --}}
+            <div class="px-4 pt-4 space-y-2">
+                <div class="relative">
+                    <div class="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                    </div>
+                    <input type="text" x-model="cari" @input.debounce.300ms="muatKandidat()"
+                        :placeholder="'Ketik nama / kode barang / kode rekening…'"
+                        class="w-full pl-9 pr-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-slate-700/50 border border-slate-200 dark:border-slate-600 text-slate-800 dark:text-slate-200 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500">
+                </div>
+                <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                    <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-700/40 border border-slate-200 dark:border-slate-600 cursor-pointer" title="Tampilkan hanya katalog yang kode rekeningnya sama dengan item ini">
+                        <input type="checkbox" x-model="hanyaRekening" @change="muatKandidat()" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500">
+                        <span class="font-semibold text-slate-700 dark:text-slate-200">Hanya rekening</span>
+                        <span class="font-mono text-slate-500 dark:text-slate-400" x-text="rekeningItem || '(tanpa rekening)'"></span>
+                    </label>
+                    <span class="text-slate-500 dark:text-slate-400" x-show="!memuat">
+                        <span class="font-bold text-slate-700 dark:text-slate-200" x-text="totalKandidat"></span> kandidat
+                        <span x-show="totalKandidat > kandidat.length" x-text="'(menampilkan ' + kandidat.length + ' teratas)'"></span>
+                    </span>
+                </div>
+                <div x-show="catatanRekening !== ''" x-cloak class="text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20" x-text="catatanRekening"></div>
+            </div>
+
+            <div class="p-4 max-h-[56vh] overflow-y-auto">
+                <div x-show="memuat" class="text-xs text-slate-500 dark:text-slate-400">Mencari kandidat…</div>
                 <template x-if="!memuat && kandidat.length === 0">
-                    <div class="text-xs text-slate-500 dark:text-slate-400">Tidak ada kandidat dengan kata kunci ini. Coba gunakan kata lain pada kolom pencarian di lembar kerja, atau pertahankan item ini dengan tombol "Tandai".</div>
+                    <div class="text-xs text-slate-500 dark:text-slate-400 space-y-2">
+                        <div x-show="hanyaRekening">Tidak ada katalog {{ $data['tahun_referensi'] }} dengan rekening <span class="font-mono" x-text="rekeningItem"></span> yang cocok kata kunci ini.
+                            <button type="button" @click="hanyaRekening = false; catatanRekening = ''; muatKandidat()" class="ml-1 font-semibold text-blue-600 hover:underline dark:text-blue-400">Cari di semua rekening</button>
+                        </div>
+                        <div x-show="!hanyaRekening">Tidak ada kandidat dengan kata kunci ini. Coba kata lain (misal bagian nama barang saja), atau pertahankan item ini dengan tombol "Tandai".</div>
+                    </div>
                 </template>
                 <div class="divide-y divide-slate-100 dark:divide-slate-700/60">
                     <template x-for="k in kandidat" :key="k.id">
@@ -286,6 +316,12 @@ function penyesuaianReferensi() {
         judul: '',
         itemId: null,
         kandidat: [],
+        cari: '',
+        hanyaRekening: true,
+        rekeningItem: '',
+        totalKandidat: 0,
+        catatanRekening: '',
+        tahunReferensi: {{ (int) $data['tahun_referensi'] }},
 
         csrf() {
             return document.querySelector('meta[name="csrf-token"]')?.content || '';
@@ -352,14 +388,44 @@ function penyesuaianReferensi() {
         async bukaCari(id, judul) {
             this.itemId = id;
             this.judul = judul;
+            this.cari = '';
+            this.hanyaRekening = true;
+            this.rekeningItem = '';
+            this.totalKandidat = 0;
+            this.catatanRekening = '';
             this.modal = true;
-            this.memuat = true;
             this.kandidat = [];
+            await this.muatKandidat();
+
+            // Bila rekening item belum punya katalog tahun referensi, jangan
+            // biarkan operator melihat daftar kosong: tampilkan semua rekening
+            // dan beri tahu alasannya (tidak ada data yang diubah otomatis).
+            if (this.hanyaRekening && this.totalKandidat === 0) {
+                this.hanyaRekening = false;
+                await this.muatKandidat();
+                if (this.totalKandidat > 0) {
+                    this.catatanRekening = 'Rekening ' + (this.rekeningItem || 'ini') + ' belum punya katalog '
+                        + this.tahunReferensi + ' yang cocok dengan nama item ini — ditampilkan saran dari semua rekening.';
+                }
+            }
+        },
+
+        async muatKandidat() {
+            if (!this.itemId) return;
+            this.memuat = true;
             try {
-                const data = await this.kirim('{{ url('/penyesuaian-referensi') }}/' + id + '/kandidat', 'GET');
+                const url = '{{ url('/penyesuaian-referensi') }}/' + this.itemId + '/kandidat?q='
+                    + encodeURIComponent(this.cari || '')
+                    + '&hanya_rekening=' + (this.hanyaRekening ? 1 : 0);
+                const data = await this.kirim(url, 'GET');
                 this.kandidat = data.hasil || [];
+                this.totalKandidat = data.total || 0;
+                if (data.rekening) this.rekeningItem = data.rekening;
+                if (data.tahun_referensi) this.tahunReferensi = data.tahun_referensi;
+                if (this.hanyaRekening && this.totalKandidat > 0) this.catatanRekening = '';
             } catch (e) {
                 this.kandidat = [];
+                this.totalKandidat = 0;
             } finally {
                 this.memuat = false;
             }

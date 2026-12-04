@@ -83,10 +83,15 @@ class PenyesuaianReferensiController extends Controller
         $ta = $item->tahunAnggaran ?? $this->tahun($request);
         $service = new PenyesuaianReferensiService($ta);
 
+        $cari = trim((string) $request->query('q', ''));
+        $hanyaRekening = $request->boolean('hanya_rekening');
+
         return response()->json([
             'ok' => true,
             'tahun_referensi' => $service->tahunReferensi(),
-            'hasil' => $service->kandidat($item),
+            'rekening' => trim((string) ($item->kodeRekening->kode ?? '')),
+            'total' => $service->jumlahKandidat($item, $cari !== '' ? $cari : null, $hanyaRekening),
+            'hasil' => $service->kandidat($item, 20, $cari !== '' ? $cari : null, $hanyaRekening),
         ]);
     }
 
