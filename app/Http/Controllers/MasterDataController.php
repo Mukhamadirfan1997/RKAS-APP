@@ -6,6 +6,7 @@ use App\Models\JenisBelanja;
 use App\Models\KodeBarang;
 use App\Models\MasterKodeRekening;
 use App\Models\MasterProgram;
+use App\Models\TahunAnggaran;
 use App\Services\JenisBelanjaResolver;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -151,6 +152,8 @@ class MasterDataController extends Controller
     {
         $q = trim($request->input('q', ''));
         $kategori = trim($request->input('kategori', ''));
+        $tahun = trim((string) $request->input('tahun', ''));
+        $tahunReferensiAktif = TahunAnggaran::query()->where('is_active', true)->value('referensi_tahun');
 
         $query = KodeBarang::query();
         if ($q !== '') {
@@ -163,11 +166,26 @@ class MasterDataController extends Controller
         if ($kategori !== '') {
             $query->where('kategori', $kategori);
         }
+        // Katalog kini berdimensi tahun (Lapis 1): NULL = entri manual sekolah.
+        if ($tahun === 'manual') {
+            $query->whereNull('tahun');
+        } elseif ($tahun !== '' && ctype_digit($tahun)) {
+            $query->where('tahun', (int) $tahun);
+        }
 
         $items = $query->orderBy('kode')->paginate(50)->withQueryString();
         $kategoriList = KodeBarang::select('kategori')->distinct()->whereNotNull('kategori')->where('kategori', '!=', '')->orderBy('kategori')->pluck('kategori');
 
-        return view('master.barang', compact('items', 'q', 'kategori', 'kategoriList'));
+        $tahunList = KodeBarang::query()
+            ->selectRaw('tahun, count(*) as jumlah')
+            ->groupBy('tahun')
+            ->orderByRaw('tahun is null, tahun desc')
+            ->get();
+        $totalKatalog = (int) $tahunList->sum('jumlah');
+
+        return view('master.barang', compact(
+            'items', 'q', 'kategori', 'kategoriList', 'tahun', 'tahunList', 'totalKatalog', 'tahunReferensiAktif'
+        ));
     }
 
     public function storeBarang(Request $request)

@@ -191,6 +191,39 @@ class MasterDataTest extends TestCase
         $this->assertDatabaseMissing('kode_barang', ['id' => $brg->id]);
     }
 
+    public function test_filter_tahun_katalog_barang(): void
+    {
+        KodeBarang::create(['kode' => 'KB-TAHUN-2026', 'nama' => 'Barang Katalog Dua Ribu Dua Puluh Enam', 'tahun' => 2026, 'harga_acuan' => 1000]);
+        KodeBarang::create(['kode' => 'KB-TAHUN-2027', 'nama' => 'Barang Katalog Dua Ribu Dua Puluh Tujuh', 'tahun' => 2027, 'harga_acuan' => 2000]);
+        KodeBarang::create(['kode' => 'KB-MANUAL', 'nama' => 'Barang Entri Manual Sekolah', 'tahun' => null, 'harga_acuan' => 3000]);
+
+        // Tanpa filter: semua tahun tampil.
+        $resp = $this->get(route('master.barang'));
+        $resp->assertOk();
+        $resp->assertSee('Barang Katalog Dua Ribu Dua Puluh Enam');
+        $resp->assertSee('Barang Katalog Dua Ribu Dua Puluh Tujuh');
+        $resp->assertSee('Barang Entri Manual Sekolah');
+
+        // Filter tahun 2027.
+        $resp = $this->get(route('master.barang', ['tahun' => '2027']));
+        $resp->assertOk();
+        $resp->assertSee('Barang Katalog Dua Ribu Dua Puluh Tujuh');
+        $resp->assertDontSee('Barang Katalog Dua Ribu Dua Puluh Enam');
+        $resp->assertDontSee('Barang Entri Manual Sekolah');
+
+        // Filter entri manual (tahun null).
+        $resp = $this->get(route('master.barang', ['tahun' => 'manual']));
+        $resp->assertOk();
+        $resp->assertSee('Barang Entri Manual Sekolah');
+        $resp->assertDontSee('Barang Katalog Dua Ribu Dua Puluh Tujuh');
+
+        // Dropdown tahun tersedia di halaman.
+        $resp = $this->get(route('master.barang'));
+        $resp->assertSee('Semua Tahun');
+        $resp->assertSee('Katalog 2027');
+        $resp->assertSee('Entri manual');
+    }
+
     // ===== IMPORT PROGRAM =====
     public function test_import_program_valid_and_skip_empty_rows(): void
     {

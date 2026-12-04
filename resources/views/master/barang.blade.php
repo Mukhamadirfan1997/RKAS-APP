@@ -14,7 +14,7 @@
     <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
             <h1 class="text-lg md:text-xl font-bold text-slate-800 dark:text-slate-100">Master Data — Katalog Kode Barang</h1>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">81.062 katalog ARKAS · {{ $items->total() }} tampil · SSH min/max + harga acuan</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{{ number_format($totalKatalog, 0, ',', '.') }} katalog · {{ $items->total() }} tampil · SSH min/max + harga acuan{{ $tahunReferensiAktif ? ' · referensi aktif '.$tahunReferensiAktif : '' }}</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
             <a href="{{ route('master.program') }}" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50">Program</a>
@@ -24,10 +24,13 @@
     </div>
 
     <div class="flex flex-wrap gap-3">
-        <div class="card px-4 py-3 flex items-center gap-6 text-xs">
+        <div class="card px-4 py-3 flex flex-wrap items-center gap-x-6 gap-y-1 text-xs">
             <span><span class="text-slate-500">Ditampilkan</span> <b>{{ $items->total() }}</b></span>
+            <span><span class="text-slate-500">Total katalog</span> <b>{{ number_format($totalKatalog, 0, ',', '.') }}</b></span>
             <span><span class="text-slate-500">Kategori</span> <b>{{ $kategoriList->count() }}</b></span>
-            <span class="text-[11px] text-slate-400">SSH min/max dari impor ARKAS</span>
+            @foreach($tahunList as $tl)
+                <span><span class="text-slate-500">{{ $tl->tahun ? 'Katalog '.$tl->tahun : 'Entri manual' }}</span> <b>{{ number_format($tl->jumlah, 0, ',', '.') }}</b></span>
+            @endforeach
         </div>
         <details class="card overflow-hidden">
             <summary class="px-5 py-3 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer select-none">Import Katalog</summary>
@@ -43,8 +46,16 @@
 
     <div class="card overflow-hidden">
             <form method="GET" class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-700/60 flex flex-col sm:flex-row gap-2 sm:items-center">
-                <div class="flex-1 flex gap-2">
-                    <input type="text" name="q" value="{{ $q }}" placeholder="Cari kode / nama / kode rekening…" class="input flex-1">
+                <div class="flex-1 flex flex-wrap gap-2">
+                    <input type="text" name="q" value="{{ $q }}" placeholder="Cari kode / nama / kode rekening…" class="input flex-1 min-w-[180px]">
+                    <select name="tahun" class="input !w-auto max-w-[190px]" title="Saring katalog menurut tahun referensi">
+                        <option value="">Semua Tahun</option>
+                        @foreach($tahunList as $tl)
+                            <option value="{{ $tl->tahun ?? 'manual' }}" {{ (string) $tahun === (string) ($tl->tahun ?? 'manual') ? 'selected' : '' }}>
+                                {{ $tl->tahun ? 'Katalog '.$tl->tahun.' ('.number_format($tl->jumlah, 0, ',', '.').')' : 'Entri manual ('.number_format($tl->jumlah, 0, ',', '.').')' }}
+                            </option>
+                        @endforeach
+                    </select>
                     <select name="kategori" class="input !w-auto max-w-[180px]">
                         <option value="">Semua Kategori</option>
                         @foreach($kategoriList as $kat)
@@ -54,7 +65,7 @@
                 </div>
                 <div class="flex gap-2">
                     <button class="px-4 py-2 rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-xs font-semibold">Cari</button>
-                    @if($q !== '' || $kategori !== '')<a href="{{ route('master.barang') }}" class="px-3 py-2 text-xs text-slate-500 hover:text-red-500">Reset</a>@endif
+                    @if($q !== '' || $kategori !== '' || $tahun !== '')<a href="{{ route('master.barang') }}" class="px-3 py-2 text-xs text-slate-500 hover:text-red-500">Reset</a>@endif
                 </div>
             </form>
 
@@ -78,7 +89,16 @@
                                 <td class="px-4 py-3 font-mono text-blue-600 dark:text-blue-400 font-bold text-xs">{{ $item->kode ?? '—' }}</td>
                                 <td class="px-4 py-3">
                                     <div class="font-medium text-slate-700 dark:text-slate-200">{{ $item->nama }}</div>
-                                    @if($item->kode_rekening || $item->kategori)<div class="text-[11px] text-slate-400">{{ $item->kode_rekening ?? '' }} @if($item->kategori) · {{ $item->kategori }} @endif</div>@endif
+                                    <div class="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                                        @if($item->kode_rekening || $item->kategori)
+                                            <span>{{ $item->kode_rekening ?? '' }}{{ $item->kategori ? ' · '.$item->kategori : '' }}</span>
+                                        @endif
+                                        @if($item->tahun)
+                                            <span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300 font-semibold">Katalog {{ $item->tahun }}</span>
+                                        @else
+                                            <span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 font-semibold">Manual (semua tahun)</span>
+                                        @endif
+                                    </div>
                                 </td>
                                 <td class="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">{{ $item->satuan_default ?? '—' }}</td>
                                 <td class="px-4 py-3 text-right font-semibold text-slate-700 dark:text-slate-200">Rp {{ number_format((float)$item->harga_acuan, 0, ',', '.') }}</td>
