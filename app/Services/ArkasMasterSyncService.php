@@ -526,6 +526,240 @@ class ArkasMasterSyncService
     }
 
     /**
+     * Bersihkan referensi yang tidak lagi ada di ARKAS.
+     *
+     * Aturan aman (lihat AGENTS.md sesi 05 Des 2026):
+     * - HANYA baris yang tidak dipakai satu pun `rkas_item` yang boleh dihapus.
+     *   FK `rkas_item` memakai `SET NULL`, sehingga menghapus baris yang masih
+     *   dipakai akan mengosongkan kegiatan/rekening/katalog pada item.
+     * - Katalog tahun lama (tahun < tahun referensi) TIDAK dihapus: itulah
+     *   dasar penilaian SSH/KONTROL untuk RKAS tahun tersebut.
+     * - Baris tanpa ID ARKAS (custom sekolah / referensi Dinas) tidak disentuh.
+     * - Bila isi snapshot tidak terbaca wajar (himpunan kosong), tidak ada
+     *   penghapusan sama sekali (gagal-aman).
+     *
+     * @return array{program:int,rekening:int,barang:int,dilewati_dipakai:int,dilewati_katalog:int}
+     */
+    public function bersihkanReferensiUsang(int $tahun, int $sumberDanaId = self::SUMBER_DANA_DEFAULT): array
+    {
+        $hasil = [
+            'program' => 0,
+            'rekening' => 0,
+            'barang' => 0,
+            'dilewati_dipakai' => 0,
+            'dilewati_katalog' => 0,
+            'dilewati_sumber' => false,
+        ];
+
+        if (! $this->snapshotAda()) {
+            return $hasil;
+        }
+
+        $validProgram = $this->kodeProgramSumber($tahun, $sumberDanaId);
+        $validRekening = $this->kodeRekeningSumber($tahun);
+        $validBarang = $this->idBarangSumber($tahun);
+
+        // Gagal-aman: pembersihan hanya dijalankan bila snapshot memuat referensi
+        // dalam jumlah wajar. Snapshot rusak/terpotong (mis. hasil ekspor gagal
+        // separuh) tidak boleh menghapus master sekolah secara massal.
+        if (count($validProgram) < 20 || count($validRekening) < 20 || count($validBarang) < 50) {
+            Log::warning('Pembersihan referensi usang dilewati: isi snapshot tidak wajar', [
+                'tahun' => $tahun,
+                'program' => count($validProgram),
+                'rekening' => count($validRekening),
+                'barang' => count($validBarang),
+            ]);
+
+            $hasil['dilewati_sumber'] = true;
+
+            return $hasil;
+        }
+
+        DB::connection()->transaction(function () use (&$hasil, $tahun, $validProgram, $validRekening, $validBarang) {
+            if ($validProgram !== []) {
+                MasterProgram::query()->select('id', 'kode')->orderBy('id')->chunkById(200, function ($rows) use (&$hasil, $validProgram) {
+                    foreach ($rows as $row) {
+                        if (isset($validProgram[$this->normalKode($row->kode)])) {
+                            continue;
+                        }
+                        if (DB::table('rkas_item')->where('master_program_id', $row->id)->exists()) {
+                            $hasil['dilewati_dipakai']++;
+                            $this->tandaiItemUsang('master_program_id', $row->id, $row->kode, 'kegiatan');
+
+                            continue;
+                        }
+                        MasterProgram::whereKey($row->id)->delete();
+                        $hasil['program']++;
+                    }
+                });
+            }
+
+            if ($validRekening !== []) {
+                MasterKodeRekening::query()->select('id', 'kode')->orderBy('id')->chunkById(200, function ($rows) use (&$hasil, $validRekening) {
+                    foreach ($rows as $row) {
+                        $kode = $this->normalKode($row->kode);
+                        if (isset($validRekening[$kode])) {
+                            continue;
+                        }
+                        if (DB::table('rkas_item')->where('master_kode_rekening_id', $row->id)->exists()) {
+                            $hasil['dilewati_dipakai']++;
+                            $this->tandaiItemUsang('master_kode_rekening_id', $row->id, $kode, 'rekening');
+
+                            continue;
+                        }
+                        // Katalog yang masih menunjuk rekening ini membuat
+                        // rekening tetap perlu ada agar barang tidak "yatim".
+                        if (DB::table('kode_barang')->where('kode_rekening', $kode)->exists()) {
+                            $hasil['dilewati_katalog']++;
+
+                            continue;
+                        }
+                        MasterKodeRekening::whereKey($row->id)->delete();
+                        $hasil['rekening']++;
+                    }
+                });
+            }
+
+            // Katalog: hanya baris hasil sinkron ARKAS pada tahun referensi ini.
+            // Tahun lama & baris non-ARKAS sengaja tidak disentuh.
+            if ($validBarang !== []) {
+                KodeBarang::query()
+                    ->where('sumber', 'arkas')
+                    ->where('tahun', $tahun)
+                    ->whereNotNull('id_barang_arkas')
+                    ->where('id_barang_arkas', '<>', '')
+                    ->select('id', 'id_barang_arkas')
+                    ->orderBy('id')
+                    ->chunkById(500, function ($rows) use (&$hasil, $validBarang) {
+                        foreach ($rows as $row) {
+                            if (isset($validBarang[$row->id_barang_arkas])) {
+                                continue;
+                            }
+                            if (DB::table('rkas_item')->where('kode_barang_id', $row->id)->exists()) {
+                                $hasil['dilewati_dipakai']++;
+                                $this->tandaiItemUsang('kode_barang_id', $row->id, (string) $row->id_barang_arkas, 'katalog barang');
+
+                                continue;
+                            }
+                            KodeBarang::whereKey($row->id)->delete();
+                            $hasil['barang']++;
+                        }
+                    });
+            }
+        });
+
+        if ($hasil['barang'] > 0) {
+            KatalogMeta::sinkronkanJumlah();
+        }
+
+        $dihapus = $hasil['program'] + $hasil['rekening'] + $hasil['barang'];
+        if ($dihapus > 0) {
+            AuditLog::create([
+                'user_id' => auth()->id(),
+                'action' => 'arkas.bersih-referensi',
+                'auditable_type' => 'arkas_master',
+                'auditable_id' => 0,
+                'old_values' => ['tahun_referensi' => $tahun],
+                'new_values' => $hasil,
+            ]);
+        }
+
+        Log::info('Pembersihan referensi usang ARKAS', ['tahun' => $tahun] + $hasil);
+
+        return $hasil;
+    }
+
+    /**
+     * Tandai item RKAS yang memakai referensi usang agar operator melihatnya
+     * di halaman Penyesuaian Referensi. Harga & alokasi bulan TIDAK diubah.
+     */
+    private function tandaiItemUsang(string $kolom, int $id, string $kode, string $label): void
+    {
+        $catatan = "Referensi {$label} {$kode} sudah tidak ada di ARKAS terbaru — padankan lewat halaman Penyesuaian Referensi.";
+
+        DB::table('rkas_item')->where($kolom, $id)->update(['perlu_tinjau' => true]);
+        DB::table('rkas_item')
+            ->where($kolom, $id)
+            ->where(function ($q) {
+                $q->whereNull('catatan_referensi')->orWhere('catatan_referensi', '');
+            })
+            ->update(['catatan_referensi' => $catatan]);
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function kodeProgramSumber(int $tahun, int $sumberDanaId): array
+    {
+        if (! $this->arkasHasTable('ref_kode')) {
+            return [];
+        }
+
+        $query = DB::connection('arkas')->table('ref_kode')
+            ->where('tahun', $tahun)
+            ->where('sumber_dana_id', $sumberDanaId)
+            ->where('id_level_kode', 3)
+            ->where(function ($q) {
+                $q->whereNull('expired_date')->orWhere('expired_date', '')->orWhere('expired_date', '0000-00-00 00:00:00.000');
+            });
+
+        $bentuk = $this->bentukPendidikanId();
+        if ($bentuk) {
+            $query->where('bentuk_pendidikan_id', $bentuk);
+        }
+
+        $hasil = [];
+        foreach ($query->pluck('id_kode') as $kode) {
+            $bersih = $this->normalKode($kode);
+            if ($bersih !== '') {
+                $hasil[$bersih] = true;
+            }
+        }
+
+        return $hasil;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function kodeRekeningSumber(int $tahun): array
+    {
+        if (! $this->arkasHasTable('ref_rekening')) {
+            return [];
+        }
+
+        $hasil = [];
+        foreach (DB::connection('arkas')->table('ref_rekening')->where('tahun', $tahun)->pluck('kode_rekening') as $kode) {
+            $bersih = $this->normalKode($kode);
+            if ($bersih !== '') {
+                $hasil[$bersih] = true;
+            }
+        }
+
+        return $hasil;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function idBarangSumber(int $tahun): array
+    {
+        if (! $this->arkasHasTable('ref_acuan_barang')) {
+            return [];
+        }
+
+        $hasil = [];
+        foreach (DB::connection('arkas')->table('ref_acuan_barang')->where('tahun', $tahun)->pluck('id_barang') as $id) {
+            $bersih = trim((string) $id);
+            if ($bersih !== '') {
+                $hasil[$bersih] = true;
+            }
+        }
+
+        return $hasil;
+    }
+
+    /**
      * Kode rekening master sekolah, siap dipakai sebagai himpunan pencarian.
      *
      * @return array<string, string>

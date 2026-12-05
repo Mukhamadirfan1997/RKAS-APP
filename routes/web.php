@@ -106,6 +106,7 @@ Route::middleware('auth')->group(function () {
     // Sinkronisasi master dari ARKAS (snapshot lokal, read-only)
     Route::get('/pengaturan/arkas', [ArkasSyncController::class, 'index'])->name('pengaturan.arkas');
     Route::get('/pengaturan/arkas/status', [ArkasSyncController::class, 'status'])->name('pengaturan.arkas.status');
+    Route::post('/pengaturan/arkas/auto', [ArkasSyncController::class, 'setAuto'])->middleware('cek.lisensi')->name('pengaturan.arkas.auto');
     Route::post('/pengaturan/arkas/pratinjau', [ArkasSyncController::class, 'pratinjau'])->middleware('cek.lisensi')->name('pengaturan.arkas.pratinjau');
     Route::post('/pengaturan/arkas/sinkron', [ArkasSyncController::class, 'sinkronkan'])->middleware('cek.lisensi')->name('pengaturan.arkas.sinkron');
 

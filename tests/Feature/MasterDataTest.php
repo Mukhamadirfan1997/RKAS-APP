@@ -197,25 +197,34 @@ class MasterDataTest extends TestCase
         KodeBarang::create(['kode' => 'KB-TAHUN-2027', 'nama' => 'Barang Katalog Dua Ribu Dua Puluh Tujuh', 'tahun' => 2027, 'harga_acuan' => 2000]);
         KodeBarang::create(['kode' => 'KB-MANUAL', 'nama' => 'Barang Entri Manual Sekolah', 'tahun' => null, 'harga_acuan' => 3000]);
 
-        // Tanpa filter: semua tahun tampil.
+        // Tanpa parameter: default mengikuti tahun referensi Tahun Anggaran
+        // aktif (2026 di data uji) + entri manual yang berlaku semua tahun.
         $resp = $this->get(route('master.barang'));
+        $resp->assertOk();
+        $resp->assertSee('Barang Katalog Dua Ribu Dua Puluh Enam');
+        $resp->assertDontSee('Barang Katalog Dua Ribu Dua Puluh Tujuh');
+        $resp->assertSee('Barang Entri Manual Sekolah');
+
+        // Semua tahun.
+        $resp = $this->get(route('master.barang', ['tahun' => 'semua']));
         $resp->assertOk();
         $resp->assertSee('Barang Katalog Dua Ribu Dua Puluh Enam');
         $resp->assertSee('Barang Katalog Dua Ribu Dua Puluh Tujuh');
         $resp->assertSee('Barang Entri Manual Sekolah');
 
-        // Filter tahun 2027.
+        // Filter tahun 2027 (+ entri manual, sama dengan pilihan di modal RKAS).
         $resp = $this->get(route('master.barang', ['tahun' => '2027']));
         $resp->assertOk();
         $resp->assertSee('Barang Katalog Dua Ribu Dua Puluh Tujuh');
         $resp->assertDontSee('Barang Katalog Dua Ribu Dua Puluh Enam');
-        $resp->assertDontSee('Barang Entri Manual Sekolah');
+        $resp->assertSee('Barang Entri Manual Sekolah');
 
         // Filter entri manual (tahun null).
         $resp = $this->get(route('master.barang', ['tahun' => 'manual']));
         $resp->assertOk();
         $resp->assertSee('Barang Entri Manual Sekolah');
         $resp->assertDontSee('Barang Katalog Dua Ribu Dua Puluh Tujuh');
+        $resp->assertDontSee('Barang Katalog Dua Ribu Dua Puluh Enam');
 
         // Dropdown tahun tersedia di halaman.
         $resp = $this->get(route('master.barang'));

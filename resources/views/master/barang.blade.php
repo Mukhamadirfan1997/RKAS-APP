@@ -11,10 +11,12 @@
         </div>
     @endif
 
+    @include('layouts.partials.arkas-status')
+
     <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
             <h1 class="text-lg md:text-xl font-bold text-slate-800 dark:text-slate-100">Master Data — Katalog Kode Barang</h1>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{{ number_format($totalKatalog, 0, ',', '.') }} katalog · {{ $items->total() }} tampil · SSH min/max + harga acuan{{ $tahunReferensiAktif ? ' · referensi aktif '.$tahunReferensiAktif : '' }}</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{{ number_format($totalKatalog, 0, ',', '.') }} katalog · {{ $items->total() }} tampil · SSH min/max + harga acuan{{ $tahunReferensiAktif ? ' · referensi aktif '.$tahunReferensiAktif : '' }}{{ ctype_digit((string) $tahun) ? ' · termasuk entri manual sekolah' : '' }}</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
             <a href="{{ route('master.program') }}" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50">Program</a>
@@ -49,7 +51,7 @@
                 <div class="flex-1 flex flex-wrap gap-2">
                     <input type="text" name="q" value="{{ $q }}" placeholder="Cari kode / nama / kode rekening…" class="input flex-1 min-w-[180px]">
                     <select name="tahun" class="input !w-auto max-w-[190px]" title="Saring katalog menurut tahun referensi">
-                        <option value="">Semua Tahun</option>
+                        <option value="semua" {{ $tahun === 'semua' ? 'selected' : '' }}>Semua Tahun</option>
                         @foreach($tahunList as $tl)
                             <option value="{{ $tl->tahun ?? 'manual' }}" {{ (string) $tahun === (string) ($tl->tahun ?? 'manual') ? 'selected' : '' }}>
                                 {{ $tl->tahun ? 'Katalog '.$tl->tahun.' ('.number_format($tl->jumlah, 0, ',', '.').')' : 'Entri manual ('.number_format($tl->jumlah, 0, ',', '.').')' }}
@@ -65,7 +67,7 @@
                 </div>
                 <div class="flex gap-2">
                     <button class="px-4 py-2 rounded-xl bg-slate-800 dark:bg-slate-700 text-white text-xs font-semibold">Cari</button>
-                    @if($q !== '' || $kategori !== '' || $tahun !== '')<a href="{{ route('master.barang') }}" class="px-3 py-2 text-xs text-slate-500 hover:text-red-500">Reset</a>@endif
+                    @if($q !== '' || $kategori !== '' || $tahun !== $tahunDefault)<a href="{{ route('master.barang', ['tahun' => $tahunDefault ?: 'semua']) }}" class="px-3 py-2 text-xs text-slate-500 hover:text-red-500">{{ $tahunDefault ? 'Kembali ke referensi aktif' : 'Reset' }}</a>@endif
                 </div>
             </form>
 

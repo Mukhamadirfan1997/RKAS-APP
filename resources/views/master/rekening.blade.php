@@ -11,6 +11,8 @@
         </div>
     @endif
 
+    @include('layouts.partials.arkas-status')
+
     <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
             <h1 class="text-lg md:text-xl font-bold text-slate-800 dark:text-slate-100">Master Data — Kode Rekening Belanja</h1>

@@ -535,6 +535,122 @@ fn jalankan_migrasi(app: &tauri::AppHandle, root: &std::path::Path) {
     }
 }
 
+/// Catat aktivitas sinkron otomatis ARKAS ke `storage/logs/arkas-auto.log`.
+///
+/// Tujuan: bila operator melapor "data master tidak ikut ARKAS terbaru",
+/// teknisi bisa melihat apakah snapshot dibuat, apakah `arkas.db` berubah,
+/// dan keluaran perintah artisan tanpa membuka WebView.
+fn catat_auto_arkas(app: &tauri::AppHandle, baris: &str) {
+    let Ok(data_dir) = app.path().app_data_dir() else {
+        return;
+    };
+    let dir = data_dir.join("storage").join("logs");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let berkas = dir.join("arkas-auto.log");
+
+    if let Ok(meta) = std::fs::metadata(&berkas) {
+        if meta.len() > 512 * 1024 {
+            let arsip = dir.join("arkas-auto.log.1");
+            let _ = std::fs::remove_file(&arsip);
+            let _ = std::fs::rename(&berkas, &arsip);
+        }
+    }
+
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&berkas)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "[{}] {}", waktu_utc(), baris);
+    }
+}
+
+/// Ambil referensi ARKAS terbaru lalu terapkan ke master KARSA, tanpa perlu
+/// operator menekan tombol apa pun.
+///
+/// Dipanggil di latar belakang setelah migrasi database selesai, sehingga
+/// jendela aplikasi tidak tertahan. Snapshot hanya dibuat ulang ketika
+/// `arkas.db` berubah (mtime + ukuran); keputusan AMAN/TIDAK diterapkan
+/// (mis. tahun referensi ARKAS lebih baru dari Tahun Anggaran aktif) diambil
+/// di sisi Laravel (`arkas:sinkron-otomatis`) agar aturannya hanya ada satu.
+fn jalankan_auto_sinkron(app: &tauri::AppHandle, root: &std::path::Path) {
+    let folder_app = folder_storage(app).join("app");
+    let _ = std::fs::create_dir_all(&folder_app);
+    let snapshot = folder_app.join(arkas::BERKAS_SNAPSHOT);
+    let berkas_jejak = folder_app.join("arkas-sumber.json");
+
+    let mut sumber_mtime: Option<u64> = None;
+    let mut sumber_size: Option<u64> = None;
+    let mut snapshot_gagal: Option<String> = None;
+
+    match arkas::jejak_sumber() {
+        Some(jejak) => {
+            sumber_mtime = Some(jejak.mtime);
+            sumber_size = Some(jejak.ukuran);
+
+            if arkas::perlu_snapshot(&snapshot, &berkas_jejak) {
+                catat_auto_arkas(app, "arkas.db berubah — membuat snapshot baru");
+                match arkas::siapkan(&snapshot) {
+                    Ok(hasil) => {
+                        arkas::simpan_jejak(&berkas_jejak, &jejak);
+                        catat_auto_arkas(
+                            app,
+                            &format!(
+                                "snapshot selesai: {} baris, {} byte, {} ms",
+                                hasil.total_baris, hasil.ukuran_byte, hasil.durasi_ms
+                            ),
+                        );
+                    }
+                    Err(err) => {
+                        let pesan = err.to_string();
+                        catat_auto_arkas(app, &format!("snapshot gagal: {pesan}"));
+                        // Dipotong agar berkas status tetap ringkas.
+                        snapshot_gagal = Some(pesan.chars().take(300).collect());
+                    }
+                }
+            } else {
+                catat_auto_arkas(app, "arkas.db tidak berubah — memakai snapshot yang ada");
+            }
+        }
+        None => catat_auto_arkas(
+            app,
+            "arkas.db tidak ditemukan — memakai snapshot yang ada bila tersedia",
+        ),
+    }
+
+    let mut cmd = perintah_php(app, root);
+    cmd.arg("artisan")
+        .arg("arkas:sinkron-otomatis")
+        .arg("--no-interaction")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    if let Some(mtime) = sumber_mtime {
+        cmd.arg("--sumber-mtime").arg(mtime.to_string());
+    }
+    if let Some(ukuran) = sumber_size {
+        cmd.arg("--sumber-size").arg(ukuran.to_string());
+    }
+    if let Some(pesan) = snapshot_gagal.as_ref() {
+        cmd.arg("--snapshot-gagal").arg(pesan);
+    }
+
+    match cmd.output() {
+        Ok(out) => {
+            let mut teks = String::from_utf8_lossy(&out.stdout).to_string();
+            teks.push_str(&String::from_utf8_lossy(&out.stderr));
+            catat_auto_arkas(
+                app,
+                &format!("artisan arkas:sinkron-otomatis ({}) — {}", out.status, teks.trim()),
+            );
+        }
+        Err(err) => catat_auto_arkas(app, &format!("gagal menjalankan artisan: {err}")),
+    }
+}
+
 /// Daftarkan proses anak (server PHP) ke Windows Job Object dengan
 /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
 ///
@@ -1088,10 +1204,15 @@ pub fn run() {
             // Mode terpasang: terapkan migrasi database di latar belakang agar
             // fitur/katalog baru (impor referensi dinas) aktif tanpa menahan
             // jendela. Migrasi proyek ini hanya menambah, tidak menghapus data.
+            // Setelah migrasi, ambil referensi ARKAS terbaru otomatis (bila
+            // arkas.db berubah dan tahunnya sesuai Tahun Anggaran aktif).
             if !cfg!(debug_assertions) {
                 let handle_migrasi = handle.clone();
                 let root_migrasi = root.clone();
-                std::thread::spawn(move || jalankan_migrasi(&handle_migrasi, &root_migrasi));
+                std::thread::spawn(move || {
+                    jalankan_migrasi(&handle_migrasi, &root_migrasi);
+                    jalankan_auto_sinkron(&handle_migrasi, &root_migrasi);
+                });
             }
 
             let port = if cfg!(debug_assertions) {

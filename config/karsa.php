@@ -99,6 +99,13 @@ return [
         ],
     ],
 
+    // --- Sinkron otomatis master dari ARKAS (lihat ArkasAutoSyncService) ---
+    // Berkas status sinkron otomatis. `null` = storage/app/arkas-auto.json.
+    // Bisa diarahkan lewat env agar pengujian tidak menyentuh berkas asli.
+    'arkas_auto' => [
+        'berkas' => env('KARSA_ARKAS_AUTO_STATUS'),
+    ],
+
     'kontak' => [
         'whatsapp_display' => '085156830304',
         'whatsapp_link' => 'https://wa.me/6285156830304',

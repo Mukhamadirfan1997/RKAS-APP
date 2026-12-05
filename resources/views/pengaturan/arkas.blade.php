@@ -24,6 +24,47 @@
         <div class="mt-1" x-text="bannerText"></div>
     </div>
 
+    <!-- Sinkron otomatis saat aplikasi dibuka -->
+    <div class="card overflow-hidden">
+        <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-between gap-3">
+            <div>
+                <h2 class="text-sm font-bold text-slate-700 dark:text-slate-200">Sinkron Otomatis Saat Aplikasi Dibuka</h2>
+                <p class="text-[11px] text-slate-400 dark:text-slate-500">KARSA memeriksa referensi ARKAS setiap aplikasi dijalankan. Snapshot hanya dibuat ulang bila berkas ARKAS berubah.</p>
+            </div>
+            <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input type="checkbox" class="sr-only peer" :checked="autoAktif" @change="ubahAuto($event.target.checked)">
+                <span class="w-11 h-6 rounded-full bg-slate-300 dark:bg-slate-600 peer-checked:bg-emerald-500 transition-colors relative">
+                    <span class="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white transition-transform" :class="autoAktif ? 'translate-x-5' : ''"></span>
+                </span>
+                <span class="text-sm font-semibold text-slate-700 dark:text-slate-200" x-text="autoAktif ? 'Aktif' : 'Mati'"></span>
+            </label>
+        </div>
+        <div class="p-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+            <div class="rounded-xl border p-3" :class="autoClass">
+                <div class="font-bold" x-text="autoJudul"></div>
+                <div class="mt-1 text-xs" x-text="status.auto?.pesan || '-'"></div>
+            </div>
+            <dl class="grid grid-cols-2 gap-3">
+                <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3">
+                    <dt class="text-[11px] uppercase text-slate-500">Terakhir dijalankan</dt>
+                    <dd class="font-semibold text-slate-800 dark:text-slate-100 text-xs" x-text="status.auto?.terakhir_jalankan || '-'"></dd>
+                </div>
+                <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3">
+                    <dt class="text-[11px] uppercase text-slate-500">Terakhir berhasil</dt>
+                    <dd class="font-semibold text-slate-800 dark:text-slate-100 text-xs" x-text="status.auto?.terakhir_sukses || '-'"></dd>
+                </div>
+                <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3">
+                    <dt class="text-[11px] uppercase text-slate-500">Tahun referensi</dt>
+                    <dd class="font-semibold text-slate-800 dark:text-slate-100 text-xs" x-text="status.auto?.tahun_referensi || status.auto?.tahun_terdeteksi || '-'"></dd>
+                </div>
+                <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3">
+                    <dt class="text-[11px] uppercase text-slate-500">Bersih referensi usang</dt>
+                    <dd class="font-semibold text-slate-800 dark:text-slate-100 text-xs" x-text="ringkasAutoBersih"></dd>
+                </div>
+            </dl>
+        </div>
+    </div>
+
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div class="card overflow-hidden">
             <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-700/60">
@@ -111,6 +152,13 @@
                         <div><b>Barang Sekolah (rekening ada di master):</b> <span x-text="hasil.barang?.baru"></span> baru, <span x-text="hasil.barang?.diperbarui"></span> diperbarui, <span x-text="hasil.barang?.tidak_berubah"></span> sama.</div>
                         <div><b>Barang di luar rekening sekolah:</b> <span x-text="hasil.barang?.dilewati_rekening"></span> baris dilewati.</div>
                         <div><b>Barang non-ARKAS (custom sekolah / referensi Dinas):</b> <span x-text="hasil.barang?.dilewati_tanpa_id"></span> baris tidak disentuh.</div>
+                        <template x-if="bersih">
+                            <div class="pt-1 border-t border-slate-200 dark:border-slate-700/60 space-y-1">
+                                <div><b>Bersih referensi usang:</b> <span x-text="(Number(bersih.program||0)+Number(bersih.rekening||0)+Number(bersih.barang||0))"></span> dihapus · <span x-text="Number(bersih.dilewati_dipakai||0)"></span> masih dipakai item RKAS (tidak dihapus).</div>
+                                <div x-show="bersih.dilewati_sumber" class="text-amber-700 dark:text-amber-300">Pembersihan dilewati karena isi snapshot tidak wajar — tidak ada data yang dihapus.</div>
+                                <div><b>Cadangan sebelum pembersihan:</b> <span x-text="backup || 'tidak dibuat'"></span></div>
+                            </div>
+                        </template>
                     </div>
                 </template>
             </div>
@@ -120,11 +168,14 @@
     <div class="card p-5 text-xs text-slate-600 dark:text-slate-300 space-y-2">
         <div class="font-bold text-slate-700 dark:text-slate-100">Aman untuk data sekolah</div>
         <ul class="list-disc pl-4 space-y-1">
-            <li>Hanya menambah/memperbarui master referensi. Tidak menghapus kegiatan/rekening/barang yang sudah ada.</li>
+            <li>Hanya menambah/memperbarui master referensi. Kegiatan/rekening/barang yang masih dipakai item RKAS tidak pernah dihapus.</li>
+            <li>Referensi yang sudah tidak ada di ARKAS dan tidak dipakai item RKAS dibersihkan otomatis (dicatat di Audit Log).</li>
+            <li>Sebelum pembersihan, KARSA membuat cadangan database `.zip` lebih dulu sehingga hasilnya bisa dibatalkan.</li>
             <li>Tidak mengubah `rkas_item` dan alokasi bulan yang sudah diinput operator.</li>
             <li>Barang custom sekolah (tanpa ID ARKAS) tidak dihapus dan tidak ditimpa.</li>
+            <li>Katalog tahun lama tetap disimpan karena menjadi dasar penilaian SSH/KONTROL RKAS tahun tersebut.</li>
             <li>Hanya barang yang kode rekeningnya sudah ada di master sekolah yang disinkronkan, sehingga katalog tidak dipenuhi kebutuhan OPD lain.</li>
-            <li>Bila tahun referensi ARKAS berbeda dengan Tahun Anggaran aktif, KARSA meminta konfirmasi dulu.</li>
+            <li>Bila tahun referensi ARKAS lebih baru dari Tahun Anggaran aktif, data tidak diterapkan otomatis — operator diberi peringatan lebih dulu.</li>
         </ul>
     </div>
 </div>
@@ -143,6 +194,48 @@ function arkasSyncPage() {
         pesan: '',
         pesanClass: 'bg-slate-50 border-slate-200 text-slate-700',
         hasil: null,
+        bersih: null,
+        backup: null,
+        get autoAktif() {
+            return this.status.auto ? !!this.status.auto.aktif : true;
+        },
+        get autoClass() {
+            const kode = this.status.auto?.status;
+            if (kode === 'perlu_perhatian') return 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-500/10 dark:border-amber-500/30 dark:text-amber-300';
+            if (kode === 'gagal') return 'bg-red-50 border-red-200 text-red-800 dark:bg-red-500/10 dark:border-red-500/30 dark:text-red-300';
+            if (kode === 'sukses') return 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-500/10 dark:border-emerald-500/30 dark:text-emerald-300';
+            return 'bg-slate-50 border-slate-200 text-slate-700 dark:bg-slate-900/40 dark:border-slate-700/60 dark:text-slate-300';
+        },
+        get autoJudul() {
+            const kode = this.status.auto?.status;
+            if (kode === 'sukses') return 'Referensi ARKAS sudah diterapkan otomatis';
+            if (kode === 'perlu_perhatian') return 'Perlu perhatian: tahun referensi berbeda';
+            if (kode === 'gagal') return 'Sinkron otomatis gagal';
+            if (kode === 'dilewati') return 'Sinkron otomatis dilewati';
+            return 'Sinkron otomatis belum pernah berjalan';
+        },
+        get ringkasAutoBersih() {
+            const b = this.status.auto?.bersih;
+            if (!b) return '-';
+            const hapus = Number(b.program || 0) + Number(b.rekening || 0) + Number(b.barang || 0);
+            return hapus + ' dihapus · ' + Number(b.dilewati_dipakai || 0) + ' masih dipakai';
+        },
+        async ubahAuto(aktif) {
+            try {
+                const r = await fetch('{{ route('pengaturan.arkas.auto') }}', {
+                    method: 'POST',
+                    headers: { 'Accept':'application/json', 'Content-Type':'application/json', 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '' },
+                    body: JSON.stringify({ aktif: aktif ? 1 : 0 })
+                });
+                const j = await r.json();
+                if (!r.ok || !j.ok) throw new Error(j.message || 'Gagal mengubah pengaturan.');
+                this.status.auto = j.auto;
+                if (window.karsaToast) window.karsaToast(j.message, 'success', 8000);
+            } catch (e) {
+                if (window.karsaToast) window.karsaToast(e.message || 'Gagal mengubah pengaturan.', 'error', 10000);
+                await this.muatStatus();
+            }
+        },
         get butuhKonfirmasi() {
             return !!this.status.tahun_aktif_karsa && Number(this.tahunDipilih) !== Number(this.status.tahun_aktif_karsa);
         },
@@ -239,6 +332,8 @@ function arkasSyncPage() {
             this.loadingSinkron = true;
             this.pesan = '';
             this.hasil = null;
+            this.bersih = null;
+            this.backup = null;
             try {
                 const r = await fetch('{{ route('pengaturan.arkas.sinkron') }}', {
                     method: 'POST',
@@ -248,6 +343,8 @@ function arkasSyncPage() {
                 const j = await r.json();
                 if (!r.ok || !j.ok) throw new Error(j.message || 'Sinkronisasi gagal.');
                 this.hasil = j.hasil;
+                this.bersih = j.bersih || null;
+                this.backup = j.backup || null;
                 this.pesan = j.message;
                 this.pesanClass = 'bg-emerald-50 border-emerald-200 text-emerald-800';
                 if (window.karsaToast) window.karsaToast(this.pesan, 'success', 10000);

@@ -130,6 +130,84 @@ pub fn lokasi_arkas() -> Option<PathBuf> {
     }
 }
 
+/// Ciri berkas `arkas.db` saat terakhir dibaca: cukup waktu ubah + ukuran.
+///
+/// Dipakai agar sinkron otomatis saat aplikasi dibuka hanya membuat snapshot
+/// baru ketika ARKAS benar-benar memperbarui basis datanya. Tanpa ini setiap
+/// pembukaan aplikasi membayar ±5 detik pembuatan snapshot untuk data yang sama.
+#[derive(Debug, Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
+pub struct JejakSumber {
+    /// Waktu ubah berkas (detik sejak epoch).
+    pub mtime: u64,
+    /// Ukuran berkas dalam byte.
+    pub ukuran: u64,
+}
+
+/// Ciri `arkas.db` yang ada saat ini, atau `None` bila ARKAS tidak terpasang.
+pub fn jejak_sumber() -> Option<JejakSumber> {
+    let sumber = lokasi_arkas()?;
+    ciri_berkas(&sumber)
+}
+
+/// Ciri sebuah berkas (mtime + ukuran). `None` bila berkas tidak bisa dibaca.
+pub fn ciri_berkas(path: &Path) -> Option<JejakSumber> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|waktu| waktu.duration_since(UNIX_EPOCH).ok())
+        .map(|durasi| durasi.as_secs())
+        .unwrap_or(0);
+    Some(JejakSumber {
+        mtime,
+        ukuran: meta.len(),
+    })
+}
+
+/// Baca jejak yang tersimpan di berkas JSON (hasil pembacaan sebelumnya).
+pub fn jejak_tersimpan(berkas: &Path) -> Option<JejakSumber> {
+    let isi = fs::read_to_string(berkas).ok()?;
+    serde_json::from_str::<JejakSumber>(isi.trim()).ok()
+}
+
+/// Simpan jejak secara atomik (tulis `.tmp` lalu ganti nama).
+pub fn simpan_jejak(berkas: &Path, jejak: &JejakSumber) {
+    if let Some(induk) = berkas.parent() {
+        let _ = fs::create_dir_all(induk);
+    }
+    let Ok(isi) = serde_json::to_string(jejak) else {
+        return;
+    };
+    let sementara = berkas.with_extension("json.tmp");
+    if fs::write(&sementara, isi).is_ok() {
+        let _ = fs::rename(&sementara, berkas);
+    }
+}
+
+/// Apakah perlu membuat snapshot baru?
+///
+/// `true` bila snapshot belum ada, atau ciri `arkas.db` berbeda dari jejak
+/// terakhir. Snapshot lama tetap dipertahankan saat `false`.
+pub fn perlu_snapshot(snapshot: &Path, berkas_jejak: &Path) -> bool {
+    perlu_snapshot_dari(lokasi_arkas().as_deref(), snapshot, berkas_jejak)
+}
+
+/// Seperti [`perlu_snapshot`], tetapi sumbernya ditentukan pemanggil (untuk uji).
+pub fn perlu_snapshot_dari(sumber: Option<&Path>, snapshot: &Path, berkas_jejak: &Path) -> bool {
+    if !snapshot.is_file() {
+        return true;
+    }
+    let sekarang = sumber.and_then(ciri_berkas);
+    match (sekarang, jejak_tersimpan(berkas_jejak)) {
+        (Some(sekarang), Some(lama)) => sekarang != lama,
+        // ARKAS tidak ada / jejak belum tercatat: biarkan snapshot yang ada.
+        _ => false,
+    }
+}
+
 /// Buat snapshot memakai password yang tertanam di binary.
 pub fn siapkan(tujuan: &Path) -> Result<HasilSnapshot, Gagal> {
     let sumber = lokasi_arkas()
@@ -629,5 +707,54 @@ mod tests {
             .expect_err("harus gagal");
         assert!(matches!(gagal, Gagal::SumberTidakAda(_)));
         assert!(gagal.to_string().contains("ARKAS"));
+    }
+
+    #[test]
+    fn jejak_sumber_terbaca_dan_tersimpan_utuh() {
+        let dir = tempdir().expect("tempdir");
+        let sumber = dir.path().join("arkas.db");
+        fs::write(&sumber, b"isi-awal").expect("tulis");
+        let berkas_jejak = dir.path().join("app").join("arkas-sumber.json");
+
+        let sekarang = ciri_berkas(&sumber).expect("ciri");
+        assert_eq!(sekarang.ukuran, 8);
+        simpan_jejak(&berkas_jejak, &sekarang);
+
+        assert_eq!(jejak_tersimpan(&berkas_jejak), Some(sekarang));
+        assert!(!berkas_jejak.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn perlu_snapshot_mengikuti_perubahan_berkas_sumber() {
+        let dir = tempdir().expect("tempdir");
+        let sumber = dir.path().join("arkas.db");
+        let snapshot = dir.path().join("arkas-snapshot.sqlite");
+        let berkas_jejak = dir.path().join("arkas-sumber.json");
+        let cek = |berkas_jejak: &Path| {
+            perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, berkas_jejak)
+        };
+
+        // Belum ada snapshot -> wajib dibuat.
+        assert!(cek(&berkas_jejak));
+
+        fs::write(&sumber, b"isi-awal").expect("tulis");
+        fs::write(&snapshot, b"snapshot").expect("tulis snapshot");
+        // Snapshot ada tetapi jejak belum tercatat -> jangan buang snapshot lama.
+        assert!(!cek(&berkas_jejak));
+
+        let awal = ciri_berkas(&sumber).expect("ciri");
+        simpan_jejak(&berkas_jejak, &awal);
+        assert!(!cek(&berkas_jejak));
+
+        // Berkas berubah ukuran -> perlu snapshot baru.
+        fs::write(&sumber, b"isi-yang-lebih-panjang").expect("tulis ulang");
+        assert!(cek(&berkas_jejak));
+
+        // Jejak rusak tidak boleh membuat aplikasi panik / menghapus snapshot.
+        fs::write(&berkas_jejak, b"{bukan json").expect("rusak");
+        assert!(!cek(&berkas_jejak));
+
+        // ARKAS tidak terpasang -> snapshot yang ada dipertahankan.
+        assert!(!perlu_snapshot_dari(None, &snapshot, &berkas_jejak));
     }
 }

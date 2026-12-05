@@ -44,6 +44,8 @@
 @endphp
 
 <div class="space-y-6">
+    @include('layouts.partials.arkas-status')
+
     <!-- Banner Update Aplikasi (auto cek, non-blocking) -->
     <div id="banner-update" class="hidden rounded-xl border-2 border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 px-4 py-3 flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="flex items-start gap-3">

@@ -76,7 +76,15 @@ class MasterDataController extends Controller
 
     public function destroyProgram($id)
     {
-        MasterProgram::findOrFail($id)->delete();
+        $program = MasterProgram::findOrFail($id);
+        $dipakai = DB::table('rkas_item')->where('master_program_id', $program->id)->count();
+        if ($dipakai > 0) {
+            return back()->withErrors([
+                'error' => "Kegiatan {$program->kode} masih dipakai {$dipakai} item RKAS. Pindahkan item tersebut ke kegiatan lain lebih dulu agar lembar kerja tidak kehilangan kegiatan.",
+            ]);
+        }
+
+        $program->delete();
 
         return redirect()->route('master.program')->with('success', 'Program/kegiatan berhasil dihapus.');
     }
@@ -141,7 +149,15 @@ class MasterDataController extends Controller
 
     public function destroyRekening($id)
     {
-        MasterKodeRekening::findOrFail($id)->delete();
+        $rekening = MasterKodeRekening::findOrFail($id);
+        $dipakai = DB::table('rkas_item')->where('master_kode_rekening_id', $rekening->id)->count();
+        if ($dipakai > 0) {
+            return back()->withErrors([
+                'error' => "Rekening {$rekening->kode} masih dipakai {$dipakai} item RKAS. Pindahkan item tersebut ke rekening lain lebih dulu agar lembar kerja tetap lengkap.",
+            ]);
+        }
+
+        $rekening->delete();
 
         return redirect()->route('master.rekening')->with('success', 'Kode rekening berhasil dihapus.');
     }
@@ -152,8 +168,13 @@ class MasterDataController extends Controller
     {
         $q = trim($request->input('q', ''));
         $kategori = trim($request->input('kategori', ''));
-        $tahun = trim((string) $request->input('tahun', ''));
-        $tahunReferensiAktif = TahunAnggaran::query()->where('is_active', true)->value('referensi_tahun');
+        $taAktif = TahunAnggaran::query()->where('is_active', true)->first();
+        $tahunReferensiAktif = $taAktif ? (int) ($taAktif->referensi_tahun ?: $taAktif->tahun) : null;
+        $tahunDefault = $tahunReferensiAktif ? (string) $tahunReferensiAktif : '';
+        // Default: katalog tahun referensi Tahun Anggaran aktif (bukan "semua
+        // tahun"), supaya master otomatis menampilkan referensi terbaru yang
+        // disinkronkan. `?tahun=semua` = seluruh katalog, `?tahun=manual` = entri sekolah.
+        $tahun = $request->has('tahun') ? trim((string) $request->input('tahun')) : $tahunDefault;
 
         $query = KodeBarang::query();
         if ($q !== '') {
@@ -166,11 +187,16 @@ class MasterDataController extends Controller
         if ($kategori !== '') {
             $query->where('kategori', $kategori);
         }
-        // Katalog kini berdimensi tahun (Lapis 1): NULL = entri manual sekolah.
+        // Katalog kini berdimensi tahun (Lapis 1): NULL = entri manual sekolah
+        // yang berlaku untuk semua tahun. `semua` = tanpa saringan tahun.
+        // Saringan tahun sengaja IKUT menampilkan entri manual supaya sama
+        // dengan pilihan yang tersedia di modal RKAS (scope `untukTahun`).
         if ($tahun === 'manual') {
             $query->whereNull('tahun');
-        } elseif ($tahun !== '' && ctype_digit($tahun)) {
-            $query->where('tahun', (int) $tahun);
+        } elseif ($tahun !== '' && $tahun !== 'semua' && ctype_digit($tahun)) {
+            $query->where(function ($sub) use ($tahun) {
+                $sub->where('tahun', (int) $tahun)->orWhereNull('tahun');
+            });
         }
 
         $items = $query->orderBy('kode')->paginate(50)->withQueryString();
@@ -184,7 +210,7 @@ class MasterDataController extends Controller
         $totalKatalog = (int) $tahunList->sum('jumlah');
 
         return view('master.barang', compact(
-            'items', 'q', 'kategori', 'kategoriList', 'tahun', 'tahunList', 'totalKatalog', 'tahunReferensiAktif'
+            'items', 'q', 'kategori', 'kategoriList', 'tahun', 'tahunList', 'totalKatalog', 'tahunReferensiAktif', 'tahunDefault'
         ));
     }
 
@@ -222,7 +248,15 @@ class MasterDataController extends Controller
 
     public function destroyBarang($id)
     {
-        KodeBarang::findOrFail($id)->delete();
+        $barang = KodeBarang::findOrFail($id);
+        $dipakai = DB::table('rkas_item')->where('kode_barang_id', $barang->id)->count();
+        if ($dipakai > 0) {
+            return back()->withErrors([
+                'error' => "Barang {$barang->nama} masih dipakai {$dipakai} item RKAS. Lepas/padankan item tersebut lebih dulu agar SSH dan KONTROL tidak hilang.",
+            ]);
+        }
+
+        $barang->delete();
 
         return redirect()->route('master.barang')->with('success', 'Kode barang berhasil dihapus.');
     }
