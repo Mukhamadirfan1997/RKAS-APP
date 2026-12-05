@@ -2,6 +2,22 @@
 
 Semua perubahan penting aplikasi dicatat di sini. Versi terbaru di paling atas.
 
+## [1.9.3] - 2026-12-05
+
+### Ditambahkan
+- **Sinkronisasi ARKAS otomatis saat aplikasi dibuka** - tidak perlu lagi menekan tombol "Sinkronkan" setiap kali referensi ARKAS berubah.
+  - Aplikasi memeriksa berkas `arkas.db` (tanggal ubah + ukuran). Bila tidak berubah, tidak ada yang dikerjakan; bila berubah, snapshot referensi dibuat ulang (hanya tabel master, bukan data pengguna ARKAS) lalu diterapkan ke master KARSA.
+  - Perilaku ini bisa dimatikan kapan saja lewat **Pengaturan > Sinkron ARKAS > Sinkron otomatis**.
+- **Pembersihan referensi usang yang aman** - setelah sinkron, baris kegiatan/rekening/barang yang **sudah tidak ada di ARKAS dan belum dipakai anggaran** dibersihkan otomatis. Baris yang masih dipakai item RKAS **tidak pernah dihapus**, hanya ditandai untuk ditinjau di halaman Penyesuaian Referensi. Cadangan database (`.zip`) dibuat lebih dulu dan setiap pembersihan dicatat di Audit Log.
+- **Banner status ARKAS** di Dashboard dan halaman Master Data: referensi terbaru sudah dipakai, belum bisa dinilai, atau ARKAS memiliki referensi tahun yang lebih baru.
+- **Master Barang langsung menampilkan katalog tahun anggaran aktif** (bawaan), dengan pilihan "Semua Tahun" dan "Entri manual". Saringan tahun ikut menampilkan entri manual sekolah, sama seperti pilihan pada form Tambah Anggaran.
+- **Perlindungan hapus Master Data** - kegiatan/rekening/barang yang masih dipakai item RKAS menolak dihapus dengan pesan jelas.
+
+### Catatan
+- Bila ARKAS memiliki referensi tahun yang lebih baru daripada Tahun Anggaran aktif, KARSA **tidak** menimpa data. Muncul peringatan agar operator membuat/mengaktifkan Tahun Anggaran yang sesuai lebih dulu.
+- Nama kegiatan dan rekening kini **mengikuti tulisan ARKAS** (contoh: kegiatan `03.01.01` tertulis "Pelaksanaan Pendaftaran Murid Baru (PMB)"), bukan penyeragaman istilah sendiri.
+- Data anggaran yang sudah diinput (`rkas_item`, alokasi 12 bulan) tidak pernah diubah oleh sinkronisasi maupun pembersihan.
+
 ## [1.9.2] - 2026-12-04
 
 ### Ditambahkan

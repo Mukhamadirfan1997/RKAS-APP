@@ -66,16 +66,19 @@ class ReferensiDinasTest extends TestCase
     }
 
     /**
-     * Istilah resmi terbaru: SPMB (Sistem Penerimaan Murid Baru), bukan PPDB.
-     * Temuan pengguna 11 Nov 2026: menu Master Data masih menampilkan PPDB.
+     * Istilah mengikuti ARKAS (sumber referensi resmi): "PMB" untuk kegiatan
+     * 03.01.01, bukan PPDB lama.
+     *
+     * Riwayat: 11 Nov 2026 sempat diseragamkan menjadi SPMB, lalu 5 Des 2026
+     * pengguna memutuskan master KARSA mengikuti apa adanya dari ARKAS.
      */
-    public function test_istilah_penerimaan_murid_baru_memakai_spmb(): void
+    public function test_istilah_penerimaan_murid_baru_mengikuti_arkas(): void
     {
-        $spmb = MasterProgram::where('kode', '03.01.01')->first();
+        $pmb = MasterProgram::where('kode', '03.01.01')->first();
 
-        $this->assertNotNull($spmb);
-        $this->assertSame('Pelaksanaan Pendaftaran Murid Baru (SPMB)', $spmb->nama);
-        $this->assertSame('Penerimaan Murid Baru', $spmb->sub_program);
+        $this->assertNotNull($pmb);
+        $this->assertSame('Pelaksanaan Pendaftaran Murid Baru (PMB)', $pmb->nama);
+        $this->assertSame('Penerimaan Murid Baru', $pmb->sub_program);
 
         // Tidak boleh ada sisa istilah lama di seluruh master kegiatan.
         $this->assertSame(0, MasterProgram::where('nama', 'like', '%PPDB%')->count());
