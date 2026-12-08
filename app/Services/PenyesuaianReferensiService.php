@@ -297,13 +297,24 @@ class PenyesuaianReferensiService
      *
      * Harga anggaran operator tidak diubah kecuali $sesuaikanHarga = true
      * (dipakai tombol "Pakai acuan" pada baris di atas batas atas SSH).
+     *
+     * Uraian, keterangan khusus, dan volume tidak pernah diubah kecuali operator
+     * mencentang $sesuaikanUraian = true (default mati): uraian diganti nama
+     * katalog dan satuan diganti satuan katalog, termasuk satuan pada alokasi
+     * bulan agar lembar kerja tetap konsisten.
      */
-    public function padankan(RkasItem $item, int $kodeBarangId, bool $sesuaikanHarga = false): array
-    {
+    public function padankan(
+        RkasItem $item,
+        int $kodeBarangId,
+        bool $sesuaikanHarga = false,
+        bool $sesuaikanUraian = false,
+    ): array {
         $barang = KodeBarang::findOrFail($kodeBarangId);
         $sebelum = [
             'kode_barang_id' => $item->kode_barang_id,
             'kode_barang_tahun' => $item->barang?->tahun,
+            'uraian' => $item->uraian,
+            'satuan' => $item->satuan,
             'harga_satuan' => (float) $item->harga_satuan,
             'harga_satuan_arkas' => (float) $item->harga_satuan_arkas,
         ];
@@ -311,15 +322,27 @@ class PenyesuaianReferensiService
         $item->kode_barang_id = $barang->id;
         $item->harga_satuan_arkas = $barang->acuan_efektif;
 
+        $hargaBaru = null;
         if ($sesuaikanHarga) {
-            $baru = $barang->acuan_efektif;
-            if ($baru > 0) {
-                $item->harga_satuan = $baru;
-                $item->jumlah = round((float) $item->volume * $baru, 2);
-                foreach ($item->alokasiBulan as $alokasi) {
-                    $alokasi->jumlah = round((float) $alokasi->volume * $baru, 2);
-                    $alokasi->save();
-                }
+            $kandidatHarga = $barang->acuan_efektif;
+            if ($kandidatHarga > 0) {
+                $hargaBaru = $kandidatHarga;
+                $item->harga_satuan = $hargaBaru;
+                $item->jumlah = round((float) $item->volume * $hargaBaru, 2);
+            }
+        }
+
+        $satuanBaru = null;
+        if ($sesuaikanUraian) {
+            $namaBaru = trim((string) $barang->nama);
+            if ($namaBaru !== '') {
+                $item->uraian = mb_substr($namaBaru, 0, 500);
+            }
+
+            $kandidatSatuan = trim((string) $barang->satuan_default);
+            if ($kandidatSatuan !== '') {
+                $satuanBaru = $kandidatSatuan;
+                $item->satuan = $satuanBaru;
             }
         }
 
@@ -328,15 +351,35 @@ class PenyesuaianReferensiService
         $item->catatan_referensi = null;
         $item->save();
 
+        if ($hargaBaru !== null || $satuanBaru !== null) {
+            foreach ($item->alokasiBulan as $alokasi) {
+                $berubah = false;
+                if ($hargaBaru !== null) {
+                    $alokasi->jumlah = round((float) $alokasi->volume * $hargaBaru, 2);
+                    $berubah = true;
+                }
+                if ($satuanBaru !== null && $alokasi->satuan !== $satuanBaru) {
+                    $alokasi->satuan = $satuanBaru;
+                    $berubah = true;
+                }
+                if ($berubah) {
+                    $alokasi->save();
+                }
+            }
+        }
+
         return [
             'sebelum' => $sebelum,
             'sesudah' => [
                 'kode_barang_id' => $item->kode_barang_id,
                 'kode_barang_tahun' => $barang->tahun,
+                'uraian' => $item->uraian,
+                'satuan' => $item->satuan,
                 'harga_satuan' => (float) $item->harga_satuan,
                 'harga_satuan_arkas' => (float) $item->harga_satuan_arkas,
             ],
             'sesuaikan_harga' => $sesuaikanHarga,
+            'sesuaikan_uraian' => $sesuaikanUraian,
         ];
     }
 

@@ -263,6 +263,15 @@
                         <span x-show="totalKandidat > kandidat.length" x-text="'(menampilkan ' + kandidat.length + ' teratas)'"></span>
                     </span>
                 </div>
+                <div class="flex flex-wrap items-center gap-2 text-[11px]">
+                    <label class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 cursor-pointer" title="Bila dicentang, uraian dan satuan item diganti mengikuti katalog yang dipilih. Default mati agar tulisan operator tidak hilang.">
+                        <input type="checkbox" x-model="sesuaikanUraian" class="rounded border-amber-300 text-amber-600 focus:ring-amber-500">
+                        <span class="font-semibold text-amber-800 dark:text-amber-300">Sesuaikan juga uraian &amp; satuan dengan katalog</span>
+                    </label>
+                </div>
+                <div x-show="sesuaikanUraian" x-cloak class="text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20">
+                    Uraian item akan diganti dengan nama katalog dan satuannya mengikuti satuan katalog. Keterangan khusus, volume, dan harga anggaran tidak diubah.
+                </div>
                 <div x-show="catatanRekening !== ''" x-cloak class="text-[11px] px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/20" x-text="catatanRekening"></div>
             </div>
 
@@ -318,6 +327,7 @@ function penyesuaianReferensi() {
         kandidat: [],
         cari: '',
         hanyaRekening: true,
+        sesuaikanUraian: false,
         rekeningItem: '',
         totalKandidat: 0,
         catatanRekening: '',
@@ -390,6 +400,7 @@ function penyesuaianReferensi() {
             this.judul = judul;
             this.cari = '';
             this.hanyaRekening = true;
+            this.sesuaikanUraian = false;
             this.rekeningItem = '';
             this.totalKandidat = 0;
             this.catatanRekening = '';
@@ -432,10 +443,15 @@ function penyesuaianReferensi() {
         },
 
         async padankan(kodeBarangId, sesuaikanHarga) {
+            if (this.sesuaikanUraian
+                && !confirm('Uraian & satuan item ini akan diganti mengikuti katalog yang dipilih. Keterangan khusus dan volume tetap. Lanjutkan?')) {
+                return;
+            }
             try {
                 const data = await this.kirim('{{ url('/penyesuaian-referensi') }}/' + this.itemId + '/padankan', 'POST', {
                     kode_barang_id: kodeBarangId,
                     sesuaikan_harga: sesuaikanHarga ? 1 : 0,
+                    sesuaikan_uraian: this.sesuaikanUraian ? 1 : 0,
                 });
                 this.modal = false;
                 this.gagal = false;

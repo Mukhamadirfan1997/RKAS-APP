@@ -106,10 +106,16 @@ class PenyesuaianReferensiController extends Controller
         $validated = $request->validate([
             'kode_barang_id' => 'required|integer|exists:kode_barang,id',
             'sesuaikan_harga' => 'nullable|boolean',
+            'sesuaikan_uraian' => 'nullable|boolean',
         ]);
 
         $service = new PenyesuaianReferensiService($ta);
-        $hasil = $service->padankan($item, (int) $validated['kode_barang_id'], (bool) ($validated['sesuaikan_harga'] ?? false));
+        $hasil = $service->padankan(
+            $item,
+            (int) $validated['kode_barang_id'],
+            (bool) ($validated['sesuaikan_harga'] ?? false),
+            (bool) ($validated['sesuaikan_uraian'] ?? false),
+        );
 
         AuditLog::create([
             'user_id' => auth()->id(),
@@ -121,7 +127,11 @@ class PenyesuaianReferensiController extends Controller
             'new_values' => $hasil['sesudah'],
         ]);
 
-        return response()->json(['ok' => true, 'message' => 'Item berhasil dipadankan dengan katalog tahun referensi.', 'hasil' => $hasil]);
+        $pesan = $hasil['sesuaikan_uraian']
+            ? 'Item berhasil dipadankan. Uraian & satuan disesuaikan dengan katalog tahun referensi.'
+            : 'Item berhasil dipadankan dengan katalog tahun referensi.';
+
+        return response()->json(['ok' => true, 'message' => $pesan, 'hasil' => $hasil]);
     }
 
     public function tandai(Request $request, int $id)

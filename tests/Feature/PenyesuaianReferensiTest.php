@@ -103,6 +103,8 @@ class PenyesuaianReferensiTest extends TestCase
         $res->assertSee('Penyesuaian Referensi Katalog');
         $res->assertSee('2026');
         $res->assertSee('Katalog tahun lain');
+        $res->assertSee('Sesuaikan juga uraian');
+        $res->assertSee('sesuaikan_uraian', false);
     }
 
     public function test_padanan_massal_hanya_untuk_nama_dan_rekening_sama_dan_tidak_mengubah_harga_anggaran(): void
@@ -170,6 +172,66 @@ class PenyesuaianReferensiTest extends TestCase
         $this->assertSame(45000.0, (float) $item->harga_satuan);
         $this->assertSame(90000.0, (float) $item->jumlah);
         $this->assertSame(90000.0, (float) $item->alokasiBulan()->first()->jumlah);
+    }
+
+    public function test_padankan_default_tidak_mengubah_uraian_dan_satuan_operator(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $baru = $this->barang('Kertas HVS A4 80 gram', 2026, 52500, $this->rekening->kode);
+        $baru->update(['satuan_default' => 'rim']);
+
+        $item = $this->item('Kertas HVS A4 untuk Ruang TU', 60000, $lama);
+        $item->update(['keterangan_kustom' => 'Pemeliharaan Ruang Kelas 1']);
+
+        $this->postJson(route('penyesuaian.padankan', $item->id), [
+            'kode_barang_id' => $baru->id,
+        ])->assertOk();
+
+        $item->refresh();
+        $this->assertSame($baru->id, $item->kode_barang_id);
+        // Default mati: tulisan operator tidak boleh tersentuh.
+        $this->assertSame('Kertas HVS A4 untuk Ruang TU', $item->uraian);
+        $this->assertSame('unit', $item->satuan);
+        $this->assertSame('Pemeliharaan Ruang Kelas 1', $item->keterangan_kustom);
+        $this->assertSame(60000.0, (float) $item->harga_satuan);
+        $this->assertSame('unit', $item->alokasiBulan()->first()->satuan);
+    }
+
+    public function test_padankan_dengan_sesuaikan_uraian_mengganti_uraian_dan_satuan_termasuk_alokasi_bulan(): void
+    {
+        $lama = $this->barang('Kertas HVS A4', 2027, 50000, $this->rekening->kode);
+        $baru = $this->barang('Kertas HVS A4 80 gram', 2026, 52500, $this->rekening->kode);
+        $baru->update(['satuan_default' => 'rim']);
+
+        $item = $this->item('Kertas HVS A4 untuk Ruang TU', 60000, $lama, 2);
+        $item->update(['keterangan_kustom' => 'Pemeliharaan Ruang Kelas 1']);
+
+        $res = $this->postJson(route('penyesuaian.padankan', $item->id), [
+            'kode_barang_id' => $baru->id,
+            'sesuaikan_harga' => 0,
+            'sesuaikan_uraian' => 1,
+        ]);
+        $res->assertOk();
+        $this->assertStringContainsString('Uraian & satuan disesuaikan', (string) $res->json('message'));
+
+        $item->refresh();
+        $this->assertSame('Kertas HVS A4 80 gram', $item->uraian);
+        $this->assertSame('rim', $item->satuan);
+        // Keterangan khusus, volume, dan harga anggaran tetap seperti tulisan operator.
+        $this->assertSame('Pemeliharaan Ruang Kelas 1', $item->keterangan_kustom);
+        $this->assertSame(2.0, (float) $item->volume);
+        $this->assertSame(60000.0, (float) $item->harga_satuan);
+        $this->assertSame(120000.0, (float) $item->jumlah);
+        $this->assertSame('rim', $item->alokasiBulan()->first()->satuan);
+        $this->assertSame(120000.0, (float) $item->alokasiBulan()->first()->jumlah);
+        $this->assertFalse((bool) $item->perlu_tinjau);
+
+        $audit = AuditLog::where('action', 'rkas.penyesuaian-referensi')
+            ->where('auditable_id', $item->id)->latest('id')->first();
+        $this->assertNotNull($audit);
+        // Audit menyimpan uraian lama agar jejak perubahan jelas.
+        $this->assertSame('Kertas HVS A4 untuk Ruang TU', $audit->old_values['uraian']);
+        $this->assertSame('Kertas HVS A4 80 gram', $audit->new_values['uraian']);
     }
 
     public function test_tandai_dan_lepas_tidak_menghapus_item_serta_harga_tetap(): void
