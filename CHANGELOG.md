@@ -2,6 +2,17 @@
 
 Semua perubahan penting aplikasi dicatat di sini. Versi terbaru di paling atas.
 
+## [1.9.4] - 2026-12-08
+
+### Ditambahkan
+- **Opsi menyesuaikan uraian & satuan saat memadankan katalog** di halaman *Penyesuaian Referensi*.
+  - Di modal **Cari padanan** ada centang **"Sesuaikan juga uraian & satuan dengan katalog"** yang **mati secara bawaan**, sehingga tulisan operator tetap aman bila tidak dicentang.
+  - Bila dicentang: uraian item diganti nama katalog, satuan item dan satuan alokasi 12 bulan mengikuti satuan katalog. **Keterangan khusus, volume, dan harga anggaran tidak diubah**.
+  - Sebelum dikirim muncul konfirmasi, dan perubahan uraian lama → baru dicatat di Audit Log agar bisa ditelusuri.
+
+### Catatan
+- Padanan massal ("Terapkan padanan otomatis") sengaja tetap **tidak** mengubah uraian; opsi ini hanya berlaku untuk padanan per baris yang dipilih operator.
+
 ## [1.9.3] - 2026-12-05
 
 ### Ditambahkan
