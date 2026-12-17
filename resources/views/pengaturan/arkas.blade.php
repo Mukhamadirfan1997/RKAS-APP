@@ -43,6 +43,24 @@
             <div class="rounded-xl border p-3" :class="autoClass">
                 <div class="font-bold" x-text="autoJudul"></div>
                 <div class="mt-1 text-xs" x-text="status.auto?.pesan || '-'"></div>
+                <template x-if="status.auto?.status === 'gagal'">
+                    <div class="mt-2 text-xs space-y-1">
+                        <div class="font-semibold">Data RKAS Anda tidak diubah.</div>
+                        <div x-show="status.auto?.penyebab_ringkas">
+                            Penyebab: <span x-text="status.auto.penyebab_ringkas"></span>
+                        </div>
+                        <ol class="ml-4 list-decimal space-y-0.5" x-show="(status.auto?.langkah_ringkas || []).length">
+                            <template x-for="(langkah, i) in (status.auto?.langkah_ringkas || [])" :key="i">
+                                <li x-text="langkah"></li>
+                            </template>
+                        </ol>
+                        {{-- Detail teknis sudah disanitasi; pesan mentah tetap hanya di laravel.log. --}}
+                        <details x-show="status.auto?.error_ringkas">
+                            <summary class="cursor-pointer font-semibold">Detail teknis (untuk teknisi)</summary>
+                            <code class="block mt-1 break-words font-mono" x-text="status.auto.error_ringkas"></code>
+                        </details>
+                    </div>
+                </template>
             </div>
             <dl class="grid grid-cols-2 gap-3">
                 <div class="rounded-xl bg-slate-50 dark:bg-slate-900/40 border border-slate-200 dark:border-slate-700/60 p-3">

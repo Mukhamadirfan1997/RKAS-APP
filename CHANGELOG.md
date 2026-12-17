@@ -2,6 +2,19 @@
 
 Semua perubahan penting aplikasi dicatat di sini. Versi terbaru di paling atas.
 
+## [1.9.5] - 2026-12-17
+
+### Diperbaiki
+- **Sinkronisasi ARKAS otomatis tidak lagi memakai salinan referensi lama setelah KARSA diperbarui.**
+  - Salinan ARKAS dibuat ulang bukan hanya saat `arkas.db` berubah, tetapi juga saat **versi KARSA** atau **format salinan** berubah. Jejak lama yang belum memuat informasi versi otomatis dianggap kedaluwarsa.
+  - Alasan pembuatan ulang dicatat jelas di log, termasuk kasus operator memperbarui KARSA lompat versi sementara ARKAS sendiri tidak berubah.
+- **Pesan gagal sinkron ARKAS kini ramah dan aman untuk operator.**
+  - Banner dan halaman Sinkron ARKAS menampilkan penyebab singkat, langkah perbaikan, serta detail teknis yang sudah disanitasi (tanpa path, kata sandi/token, kueri SQL, jejak tumpukan, atau alamat email).
+  - Pesan galat lengkap tetap tersimpan di log aplikasi untuk teknisi. Data RKAS tidak diubah saat sinkron gagal maupun saat salinan dibuat ulang.
+
+### Catatan
+- **Pembaruan otomatis tetap memakai satu dialog konfirmasi.** Di Dashboard atau Tentang, tekan **“Perbarui Sekarang”**, setujui dialog, lalu KARSA mengunduh dan memverifikasi paket, menutup server internal, memasang pembaruan senyap, dan membuka kembali aplikasi dengan versi baru. Bila pembaruan otomatis gagal, tautan **“Unduh manual”** tetap tersedia.
+
 ## [1.9.4] - 2026-12-08
 
 ### Ditambahkan

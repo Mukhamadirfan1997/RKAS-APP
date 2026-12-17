@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * Sinkronisasi master dari ARKAS secara otomatis saat aplikasi dibuka.
@@ -63,6 +64,11 @@ class ArkasAutoSyncService
             'sumber_size' => null,
             'hasil' => null,
             'bersih' => null,
+            // Detail kegagalan yang sudah disanitasi. `pesan` sengaja tetap
+            // umum; teknisi melihat sebabnya lewat tiga kunci di bawah ini.
+            'penyebab_ringkas' => null,
+            'langkah_ringkas' => [],
+            'error_ringkas' => null,
         ];
 
         if (! is_file($this->path())) {
@@ -120,10 +126,15 @@ class ArkasAutoSyncService
 
         $gagalSnapshot = trim((string) ($jejak['snapshot_gagal'] ?? ''));
         if ($gagalSnapshot !== '') {
+            // Raw error tetap hanya di laravel.log. Ke halaman pengguna kirim
+            // versi bersih + langkah yang bisa dilakukan sendiri.
+            Log::warning('Snapshot ARKAS gagal dibuat', ['error' => $gagalSnapshot]);
+            $status = array_merge($status, self::ringkasKesalahan($gagalSnapshot));
+
             return $this->tutup(
                 $status,
                 self::STATUS_GAGAL,
-                'Snapshot ARKAS gagal dibuat, data tidak diubah: '.$gagalSnapshot
+                'Snapshot ARKAS gagal dibuat. Data RKAS tidak diubah. Buka Pengaturan → Sinkron ARKAS untuk mencoba lagi.'
             );
         }
 
@@ -180,7 +191,11 @@ class ArkasAutoSyncService
 
             return $this->tutup($status, self::STATUS_SUKSES, $this->pesanSukses($status));
         } catch (\Throwable $e) {
+            // Pesan mentah (lengkap) tetap hanya di laravel.log untuk teknisi.
+            // Halaman pengguna menerima versi bersih + langkah yang bisa
+            // dilakukan sendiri, tanpa path/kunci/query/stack trace.
             Log::warning('Sinkron otomatis ARKAS gagal', ['error' => $e->getMessage()]);
+            $status = array_merge($status, self::ringkasKesalahan($e->getMessage()));
 
             return $this->tutup(
                 $status,
@@ -228,6 +243,15 @@ class ArkasAutoSyncService
     {
         $status['status'] = $kode;
         $status['pesan'] = $pesan;
+
+        // Detail kegagalan hanya boleh tampil pada status gagal. Bila putaran
+        // berikutnya sukses/dilewati, hapus agar banner lama tidak menyesatkan.
+        if ($kode !== self::STATUS_GAGAL) {
+            $status['penyebab_ringkas'] = null;
+            $status['langkah_ringkas'] = [];
+            $status['error_ringkas'] = null;
+        }
+
         $this->simpan($status);
 
         return $status;
@@ -267,6 +291,175 @@ class ArkasAutoSyncService
         }
 
         return $pesan;
+    }
+
+    /**
+     * Ubah pesan galat mentah menjadi penjelasan singkat untuk operator awam.
+     *
+     * Pesan asli sengaja tidak dikirim ke halaman: teknisi membacanya lengkap
+     * di `laravel.log`. Yang dikirim hanya tiga kunci di bawah ini, sudah
+     * disanitasi (tanpa path, kunci/token, query SQL, stack trace, atau email).
+     *
+     * @return array{penyebab_ringkas:string,langkah_ringkas:array<int,string>,error_ringkas:string}
+     */
+    public static function ringkasKesalahan(string $mentah): array
+    {
+        $mentah = trim(str_replace(["\r\n", "\r"], "\n", $mentah));
+
+        // Potongan yang berguna diambil SEBELUM teks dibersihkan, supaya tidak
+        // ikut terbuang bersama query SQL atau stack trace.
+        $fragmen = [];
+        $polaBerguna = [
+            '/no such column:\s*[A-Za-z0-9_.]+/i',
+            '/no such table:\s*[A-Za-z0-9_.]+/i',
+            '/has no column named\s*[A-Za-z0-9_.]+/i',
+            '/database (?:table )?is locked/i',
+            '/unable to open database file/i',
+            '/file is not a database/i',
+            '/disk I\/O error/i',
+            '/could not find driver/i',
+            '/no such file or directory/i',
+        ];
+        foreach ($polaBerguna as $pola) {
+            if (preg_match($pola, $mentah, $cocok)) {
+                $fragmen[] = trim($cocok[0]);
+            }
+        }
+        $fragmen = array_values(array_unique($fragmen));
+
+        $ringkas = self::sanitasiPesan($mentah);
+        if ($fragmen !== []) {
+            $ringkas = implode(' · ', $fragmen);
+        }
+        if ($ringkas === '') {
+            $ringkas = 'Kesalahan tidak dikenal (detail ada di log aplikasi).';
+        }
+
+        [$penyebab, $langkah] = self::klasifikasikanKesalahan($mentah);
+
+        return [
+            'penyebab_ringkas' => $penyebab,
+            'langkah_ringkas' => $langkah,
+            'error_ringkas' => Str::limit($ringkas, 240),
+        ];
+    }
+
+    /**
+     * Bersihkan teks mentah dari informasi yang tidak boleh tampil di UI.
+     */
+    private static function sanitasiPesan(string $mentah): string
+    {
+        $teks = $mentah;
+
+        // Query SQL dan stack trace sering memuat path, kunci, dan struktur
+        // tabel — buang lebih dulu sebelum pola lain dijalankan.
+        $teks = preg_replace('/\(SQL:\s.*\)/is', '', $teks) ?? $teks;
+        $teks = preg_replace('/\bSQL:\s*[^\n]+/i', '', $teks) ?? $teks;
+        $teks = preg_replace('/Stack trace:[\s\S]*/i', '', $teks) ?? $teks;
+        $teks = preg_replace('/^#\d+\s+[^\n]+/m', '', $teks) ?? $teks;
+
+        // Kunci/token/sandi dan PRAGMA key tidak boleh sampai ke halaman.
+        $teks = preg_replace('/PRAGMA\s+key[^\s,;)]*/i', '[kunci disembunyikan]', $teks) ?? $teks;
+        $teks = preg_replace(
+            '/([A-Za-z_]*(?:password|sandi|token|secret|api[_-]?key|private[_-]?key)[A-Za-z_]*)\s*[:=]\s*[^\s,;)]+/i',
+            '$1=[disembunyikan]',
+            $teks
+        ) ?? $teks;
+
+        // Path absolut Windows/Unix dan alamat email pengguna.
+        $teks = preg_replace('#[A-Za-z]:\\\\[^\s,;]+#', '[berkas]', $teks) ?? $teks;
+        $teks = preg_replace('#/(?:Users|home|var|tmp|root|opt|mnt|AppData|storage)/[^\s,;]+#i', '[berkas]', $teks) ?? $teks;
+        $teks = preg_replace('/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/', '[email]', $teks) ?? $teks;
+
+        $teks = preg_replace('/\s+/', ' ', $teks) ?? $teks;
+
+        return trim($teks, " \t\n\r\0\x0B:.-");
+    }
+
+    /**
+     * Petakan potongan teknis ke penyebab berbahasa awam + 1-3 langkah.
+     *
+     * @return array{0:string,1:array<int,string>}
+     */
+    private static function klasifikasikanKesalahan(string $mentah): array
+    {
+        $teks = strtolower($mentah);
+        $mengandung = static fn (string $kunci): bool => str_contains($teks, $kunci);
+
+        if ($mengandung('no such column') || $mengandung('no such table') || $mengandung('has no column named')) {
+            return [
+                'Versi KARSA dan salinan referensi ARKAS belum cocok. KARSA yang lebih baru mencari kolom yang belum ada di salinan lama.',
+                [
+                    'Tutup KARSA sepenuhnya, lalu buka kembali agar salinan referensi dibuat ulang otomatis.',
+                    'Buka Pengaturan → Sinkron ARKAS, lalu klik Buat/Perbarui Snapshot ARKAS.',
+                    'Bila masih gagal, sertakan Detail teknis di bawah saat melapor.',
+                ],
+            ];
+        }
+
+        if ($mengandung('database is locked') || $mengandung('database table is locked') || $mengandung('sql_busy')) {
+            return [
+                'Berkas ARKAS sedang dipakai aplikasi lain, jadi salinan referensi tidak bisa dibuat.',
+                [
+                    'Tutup ARKAS dan KARSA sepenuhnya, termasuk ikon yang masih tersisa di taskbar.',
+                    'Buka KARSA kembali dan tunggu sampai sinkron otomatis selesai.',
+                    'Bila perlu, klik Buat/Perbarui Snapshot ARKAS di halaman Sinkron ARKAS.',
+                ],
+            ];
+        }
+
+        // Diperiksa lebih dulu: galat berkas pemasangan juga memuat frasa
+        // "No such file or directory", tetapi langkah perbaikannya berbeda.
+        if ($mengandung('file_get_contents') || $mengandung('failed to open stream') || $mengandung('composer.json') || $mengandung('manifest.json')) {
+            return [
+                'Sebagian berkas pemasangan KARSA belum lengkap, sehingga pembacaan referensi terhenti.',
+                [
+                    'Tutup KARSA, lalu jalankan installer KARSA yang sama sekali lagi untuk memperbaiki pemasangan.',
+                    'Buka KARSA kembali dan periksa halaman Sinkron ARKAS.',
+                ],
+            ];
+        }
+
+        if ($mengandung('unable to open database file') || $mengandung('no such file or directory') || $mengandung('sql_cantopen')) {
+            return [
+                'Berkas referensi ARKAS belum bisa dibaca dari komputer ini.',
+                [
+                    'Pastikan ARKAS sudah pernah dibuka di komputer ini sehingga referensinya tersimpan.',
+                    'Buka KARSA kembali, lalu periksa halaman Sinkron ARKAS.',
+                    'Bila ARKAS baru di-update, klik Buat/Perbarui Snapshot ARKAS.',
+                ],
+            ];
+        }
+
+        if ($mengandung('file is not a database') || $mengandung('sql_notadb') || $mengandung('pragma key') || $mengandung('kunci') || $mengandung('cipher')) {
+            return [
+                'Kunci untuk membaca referensi ARKAS tidak cocok, misalnya karena ARKAS baru saja di-update.',
+                [
+                    'Buka ARKAS sekali sampai normal, lalu tutup kembali.',
+                    'Buka KARSA dan klik Buat/Perbarui Snapshot ARKAS.',
+                    'Hubungi teknisi bila masih gagal, sertakan Detail teknis di bawah.',
+                ],
+            ];
+        }
+
+        if ($mengandung('could not find driver') || $mengandung('sqlstate')) {
+            return [
+                'Koneksi ke basis data KARSA terganggu saat membaca referensi ARKAS.',
+                [
+                    'Tutup KARSA sepenuhnya, lalu buka lagi.',
+                    'Buka Pengaturan → Sinkron ARKAS dan coba Buat/Perbarui Snapshot.',
+                ],
+            ];
+        }
+
+        return [
+            'Ada kendala saat KARSA membaca referensi ARKAS. Data RKAS Anda tidak diubah.',
+            [
+                'Tutup KARSA sepenuhnya, lalu buka kembali.',
+                'Buka Pengaturan → Sinkron ARKAS dan klik Buat/Perbarui Snapshot ARKAS.',
+                'Bila masih gagal, sertakan Detail teknis di bawah saat melapor.',
+            ],
+        ];
     }
 
     /**

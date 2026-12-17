@@ -9,7 +9,25 @@
 @elseif($arkasAuto['status'] === 'gagal')
     <div class="px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-sm dark:bg-red-500/10 dark:border-red-500/30 dark:text-red-300">
         <div class="font-semibold">Sinkron otomatis ARKAS gagal</div>
+        <div class="mt-1 font-semibold">Data RKAS Anda tidak diubah.</div>
         <div class="mt-1">{{ $arkasAuto['pesan'] }}</div>
+        @if(!empty($arkasAuto['penyebab_ringkas']))
+            <div class="mt-2">Penyebab: {{ $arkasAuto['penyebab_ringkas'] }}</div>
+        @endif
+        @if(!empty($arkasAuto['langkah_ringkas']))
+            <ol class="mt-2 ml-4 list-decimal space-y-0.5">
+                @foreach($arkasAuto['langkah_ringkas'] as $langkah)
+                    <li>{{ $langkah }}</li>
+                @endforeach
+            </ol>
+        @endif
+        {{-- Detail teknis sudah disanitasi; pesan mentah tetap hanya di laravel.log. --}}
+        @if(!empty($arkasAuto['error_ringkas']))
+            <details class="mt-2 text-xs opacity-90">
+                <summary class="cursor-pointer font-semibold">Detail teknis (untuk teknisi)</summary>
+                <code class="block mt-1 break-words font-mono">{{ $arkasAuto['error_ringkas'] }}</code>
+            </details>
+        @endif
         <a href="{{ route('pengaturan.arkas') }}" class="inline-block mt-2 font-semibold underline">Buka Sinkron ARKAS →</a>
     </div>
 @elseif($arkasAuto['status'] === 'sukses')

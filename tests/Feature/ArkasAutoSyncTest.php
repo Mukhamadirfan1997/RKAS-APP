@@ -10,11 +10,14 @@ use App\Models\RkasItem;
 use App\Models\TahunAnggaran;
 use App\Models\User;
 use App\Services\ArkasAutoSyncService;
+use App\Services\ArkasMasterSyncService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
+use RuntimeException;
 use Tests\TestCase;
 
 /**
@@ -198,10 +201,20 @@ class ArkasAutoSyncTest extends TestCase
     {
         TahunAnggaran::create(['tahun' => 2027, 'pagu_total' => 100, 'is_active' => true, 'status_pengesahan' => 'Draft']);
         $this->snapshotSederhana(2027);
+        file_put_contents($this->berkasStatus, json_encode([
+            'status' => 'gagal',
+            'penyebab_ringkas' => 'Penyebab lama',
+            'langkah_ringkas' => ['Langkah lama'],
+            'error_ringkas' => 'Detail lama',
+        ]));
 
         $status = app(ArkasAutoSyncService::class)->jalankan();
 
         $this->assertSame(ArkasAutoSyncService::STATUS_SUKSES, $status['status'], $status['pesan']);
+        // Detail kegagalan lama harus hilang setelah putaran berikutnya sukses.
+        $this->assertNull($status['penyebab_ringkas']);
+        $this->assertSame([], $status['langkah_ringkas']);
+        $this->assertNull($status['error_ringkas']);
         $this->assertSame(2027, $status['tahun_referensi']);
         $this->assertDatabaseHas('master_program', ['kode' => '01.01.01', 'nama' => 'Kegiatan Terbaru']);
         $this->assertDatabaseHas('master_kode_rekening', ['kode' => '5.1.02.01.01.0024', 'nama' => 'ATK Terbaru']);
@@ -411,5 +424,102 @@ class ArkasAutoSyncTest extends TestCase
         $this->assertDatabaseHas('master_program', ['id' => $program->id]);
         $this->assertDatabaseHas('master_kode_rekening', ['id' => $rekening->id]);
         $this->assertDatabaseHas('kode_barang', ['id' => $barang->id]);
+    }
+
+    public function test_galat_sinkron_disanitasi_dan_pesan_mentah_tetap_di_log(): void
+    {
+        $mentah = <<<'ERR'
+SQLSTATE[HY000]: General error: 1 no such column: batas_atas (SQL: select "id", "nama" from "ref_acuan_barang" where "batas_atas" > 0 and PRAGMA key = "rahasia123")
+Stack trace:
+#0 C:\Users\yudhi\AppData\Local\KARSA\vendor\arkas.php(12): throw new Exception()
+Dikirim ke operator@sekolah.id
+ERR;
+
+        $sinkron = $this->createMock(ArkasMasterSyncService::class);
+        $sinkron->method('snapshotAda')->willReturn(true);
+        $sinkron->method('tahunReferensiTerdeteksi')->willThrowException(new RuntimeException($mentah));
+        $this->app->instance(ArkasMasterSyncService::class, $sinkron);
+
+        Log::spy();
+        $status = app(ArkasAutoSyncService::class)->jalankan();
+
+        $this->assertSame(ArkasAutoSyncService::STATUS_GAGAL, $status['status']);
+        $this->assertMatchesRegularExpression('/data RKAS tidak diubah/i', $status['pesan']);
+        $this->assertSame('no such column: batas_atas', $status['error_ringkas']);
+        $this->assertStringContainsString('Versi KARSA', $status['penyebab_ringkas']);
+        $this->assertGreaterThanOrEqual(2, count($status['langkah_ringkas']));
+
+        $tersimpan = json_encode(app(ArkasAutoSyncService::class)->status(), JSON_UNESCAPED_UNICODE);
+        $this->assertStringNotContainsString('rahasia123', $tersimpan);
+        $this->assertStringNotContainsString('PRAGMA key', $tersimpan);
+        $this->assertStringNotContainsString('C:\\\\Users', $tersimpan);
+        $this->assertStringNotContainsString('operator@sekolah.id', $tersimpan);
+        $this->assertStringNotContainsString('Stack trace', $tersimpan);
+
+        Log::shouldHaveReceived('warning')
+            ->once()
+            ->withArgs(static function ($pesan, $konteks): bool {
+                $mentahDiLog = $konteks['error'] ?? '';
+
+                return $pesan === 'Sinkron otomatis ARKAS gagal'
+                    && str_contains($mentahDiLog, 'no such column: batas_atas')
+                    && str_contains($mentahDiLog, 'rahasia123')
+                    && str_contains($mentahDiLog, 'C:\\Users\\yudhi');
+            });
+    }
+
+    public function test_galat_snapshot_agak_pesan_bersih_dan_status_endpoint_membawanya(): void
+    {
+        $mentah = 'SQLSTATE[HY000]: General error: 5 database is locked (file: C:\\Users\\yudhi\\AppData\\Local\\KARSA\\composer.json)';
+
+        $status = app(ArkasAutoSyncService::class)->jalankan(jejak: ['snapshot_gagal' => $mentah]);
+
+        $this->assertSame(ArkasAutoSyncService::STATUS_GAGAL, $status['status']);
+        $this->assertSame('database is locked', $status['error_ringkas']);
+        $this->assertStringContainsString('sedang dipakai aplikasi lain', $status['penyebab_ringkas']);
+
+        $tersimpan = json_encode(app(ArkasAutoSyncService::class)->status(), JSON_UNESCAPED_UNICODE);
+        $this->assertStringNotContainsString('C:\\\\Users', $tersimpan);
+        $this->assertStringNotContainsString('composer.json', $tersimpan);
+
+        $user = $this->user();
+        $this->actingAs($user)->getJson(route('pengaturan.arkas.status'))
+            ->assertOk()
+            ->assertJsonPath('auto.status', 'gagal')
+            ->assertJsonPath('auto.error_ringkas', 'database is locked');
+    }
+
+    public function test_banner_gagal_menampilkan_penjelasan_awam_tanpa_detail_mentah(): void
+    {
+        $mentah = 'no such column: batas_atas di C:\\Users\\yudhi\\AppData\\Local\\KARSA\\app.php untuk operator@sekolah.id';
+        file_put_contents($this->berkasStatus, json_encode([
+            'aktif' => true,
+            'status' => 'gagal',
+            'pesan' => 'Sinkron otomatis gagal dan data RKAS tidak diubah. Buka Pengaturan → Sinkron ARKAS untuk mencoba manual.',
+            'penyebab_ringkas' => 'Versi KARSA dan salinan referensi ARKAS belum cocok.',
+            'langkah_ringkas' => ['Tutup KARSA sepenuhnya, lalu buka kembali.', 'Buka Pengaturan → Sinkron ARKAS.'],
+            'error_ringkas' => 'no such column: batas_atas',
+        ], JSON_UNESCAPED_UNICODE));
+
+        $user = $this->user();
+        $this->actingAs($user)->get(route('dashboard.index'))
+            ->assertOk()
+            ->assertSee('Sinkron otomatis ARKAS gagal')
+            ->assertSee('Data RKAS Anda tidak diubah.')
+            ->assertSee('Penyebab:')
+            ->assertSee('Detail teknis (untuk teknisi)')
+            ->assertSee('no such column: batas_atas')
+            ->assertDontSee($mentah)
+            ->assertDontSee('operator@sekolah.id');
+
+        // Halaman Sinkron ARKAS menyematkan status lengkap lewat @json;
+        // pastikan detail mentah tidak ikut terbawa ke dalam halaman ini.
+        $this->actingAs($user)->get(route('pengaturan.arkas'))
+            ->assertOk()
+            ->assertSee('Sinkron Otomatis Saat Aplikasi Dibuka')
+            ->assertSee('Data RKAS Anda tidak diubah.')
+            ->assertSee('no such column: batas_atas')
+            ->assertDontSee($mentah)
+            ->assertDontSee('operator@sekolah.id');
     }
 }

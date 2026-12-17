@@ -572,10 +572,11 @@ fn catat_auto_arkas(app: &tauri::AppHandle, baris: &str) {
 /// operator menekan tombol apa pun.
 ///
 /// Dipanggil di latar belakang setelah migrasi database selesai, sehingga
-/// jendela aplikasi tidak tertahan. Snapshot hanya dibuat ulang ketika
-/// `arkas.db` berubah (mtime + ukuran); keputusan AMAN/TIDAK diterapkan
-/// (mis. tahun referensi ARKAS lebih baru dari Tahun Anggaran aktif) diambil
-/// di sisi Laravel (`arkas:sinkron-otomatis`) agar aturannya hanya ada satu.
+/// jendela aplikasi tidak tertahan. Snapshot dibuat ulang ketika `arkas.db`
+/// berubah, versi KARSA berubah, atau format snapshot berubah; alasannya
+/// dicatat ke `arkas-auto.log`. Keputusan AMAN/TIDAK diterapkan (mis. tahun
+/// referensi ARKAS lebih baru dari Tahun Anggaran aktif) diambil di sisi
+/// Laravel (`arkas:sinkron-otomatis`) agar aturannya hanya ada satu.
 fn jalankan_auto_sinkron(app: &tauri::AppHandle, root: &std::path::Path) {
     let folder_app = folder_storage(app).join("app");
     let _ = std::fs::create_dir_all(&folder_app);
@@ -591,8 +592,9 @@ fn jalankan_auto_sinkron(app: &tauri::AppHandle, root: &std::path::Path) {
             sumber_mtime = Some(jejak.mtime);
             sumber_size = Some(jejak.ukuran);
 
-            if arkas::perlu_snapshot(&snapshot, &berkas_jejak) {
-                catat_auto_arkas(app, "arkas.db berubah — membuat snapshot baru");
+            let alasan = arkas::alasan_perlu_snapshot(&snapshot, &berkas_jejak);
+            if alasan.perlu_dibuat() {
+                catat_auto_arkas(app, &format!("{alasan} — membuat snapshot baru"));
                 match arkas::siapkan(&snapshot) {
                     Ok(hasil) => {
                         arkas::simpan_jejak(&berkas_jejak, &jejak);
@@ -612,7 +614,10 @@ fn jalankan_auto_sinkron(app: &tauri::AppHandle, root: &std::path::Path) {
                     }
                 }
             } else {
-                catat_auto_arkas(app, "arkas.db tidak berubah — memakai snapshot yang ada");
+                catat_auto_arkas(
+                    app,
+                    &format!("{alasan} — memakai snapshot yang ada"),
+                );
             }
         }
         None => catat_auto_arkas(
@@ -1154,7 +1159,18 @@ fn siapkan_snapshot_arkas(app: tauri::AppHandle) -> Result<arkas::HasilSnapshot,
         let _ = std::fs::create_dir_all(induk);
     }
 
-    arkas::siapkan(&tujuan).map_err(|err| err.to_string())
+    let hasil = arkas::siapkan(&tujuan).map_err(|err| err.to_string())?;
+
+    // Simpan jejak juga saat tombol manual dipakai. Tanpa ini, jejak lama
+    // (mis. dari KARSA 1.9.2) tetap terlihat dan sinkron otomatis akan membuat
+    // snapshot lagi pada peluncuran berikutnya walaupun operator baru saja
+    // memperbaruinya lewat tombol manual.
+    if let Some(jejak) = arkas::jejak_sumber() {
+        let berkas_jejak = folder_storage(&app).join("app").join("arkas-sumber.json");
+        arkas::simpan_jejak(&berkas_jejak, &jejak);
+    }
+
+    Ok(hasil)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

@@ -49,6 +49,49 @@ pub const TABEL_TERLARANG: &[&str] = &["pengguna", "token", "app", "user_role", 
 
 const TABEL_META: &str = "karsa_snapshot_meta";
 
+/// Versi KARSA yang menulis snapshot. Naik saat rilis, sehingga jejak lama
+/// otomatis dianggap kedaluwarsa walaupun `arkas.db` tidak berubah.
+pub const VERSI_KARSA: &str = env!("CARGO_PKG_VERSION");
+
+/// Format isi snapshot. Naikkan bila daftar tabel/kolom yang diekspor berubah,
+/// walaupun versi aplikasi belum diganti.
+pub const SNAPSHOT_SCHEMA: u32 = 1;
+
+/// Alasan keputusan membuat (atau tidak membuat) snapshot baru.
+///
+/// Dipakai peluncur untuk menulis alasan yang jelas ke `arkas-auto.log`,
+/// sehingga kasus "update lompat versi" tidak lagi terlihat seperti
+/// "arkas.db tidak berubah".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlasanSnapshot {
+    SnapshotBelumAda,
+    SumberBerubah,
+    VersiKarsaBerubah,
+    SkemaBerubah,
+    JejakTidakDikenal,
+    TidakPerlu,
+}
+
+impl AlasanSnapshot {
+    pub fn perlu_dibuat(self) -> bool {
+        self != Self::TidakPerlu
+    }
+}
+
+impl std::fmt::Display for AlasanSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let teks = match self {
+            Self::SnapshotBelumAda => "snapshot belum ada",
+            Self::SumberBerubah => "arkas.db berubah",
+            Self::VersiKarsaBerubah => "versi KARSA berubah",
+            Self::SkemaBerubah => "format snapshot berubah",
+            Self::JejakTidakDikenal => "jejak snapshot tidak dikenal",
+            Self::TidakPerlu => "tidak ada perubahan",
+        };
+        write!(f, "{teks}")
+    }
+}
+
 #[derive(Debug, Serialize, Clone)]
 pub struct HasilTabel {
     pub nama: String,
@@ -130,17 +173,28 @@ pub fn lokasi_arkas() -> Option<PathBuf> {
     }
 }
 
-/// Ciri berkas `arkas.db` saat terakhir dibaca: cukup waktu ubah + ukuran.
+/// Ciri snapshot terakhir: waktu ubah + ukuran `arkas.db`, versi KARSA yang
+/// membacanya, dan format snapshot yang dihasilkan.
 ///
-/// Dipakai agar sinkron otomatis saat aplikasi dibuka hanya membuat snapshot
-/// baru ketika ARKAS benar-benar memperbarui basis datanya. Tanpa ini setiap
-/// pembukaan aplikasi membayar ±5 detik pembuatan snapshot untuk data yang sama.
+/// Versi dan skema ikut disimpan karena kasus nyata: operator memperbarui
+/// KARSA lompat versi (mis. 1.9.2 → 1.9.4) sementara `arkas.db` tidak berubah.
+/// Jika jejak hanya berisi mtime + ukuran, snapshot lama dipakai kembali dan
+/// kode baru bisa membaca kolom yang belum ada di snapshot tersebut.
+///
+/// `#[serde(default)]` menjaga berkas jejak lama tetap bisa dibaca; nilai
+/// bawaan kosong/0 sengaja membuatnya dianggap kedaluwarsa.
 #[derive(Debug, Serialize, serde::Deserialize, Clone, PartialEq, Eq)]
 pub struct JejakSumber {
     /// Waktu ubah berkas (detik sejak epoch).
     pub mtime: u64,
     /// Ukuran berkas dalam byte.
     pub ukuran: u64,
+    /// Versi KARSA yang membuat snapshot.
+    #[serde(default)]
+    pub karsa_versi: String,
+    /// Format isi snapshot yang dihasilkan.
+    #[serde(default)]
+    pub snapshot_schema: u32,
 }
 
 /// Ciri `arkas.db` yang ada saat ini, atau `None` bila ARKAS tidak terpasang.
@@ -149,7 +203,8 @@ pub fn jejak_sumber() -> Option<JejakSumber> {
     ciri_berkas(&sumber)
 }
 
-/// Ciri sebuah berkas (mtime + ukuran). `None` bila berkas tidak bisa dibaca.
+/// Ciri sebuah berkas (mtime + ukuran + versi/skema KARSA saat ini). `None`
+/// bila berkas tidak bisa dibaca.
 pub fn ciri_berkas(path: &Path) -> Option<JejakSumber> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() {
@@ -164,6 +219,8 @@ pub fn ciri_berkas(path: &Path) -> Option<JejakSumber> {
     Some(JejakSumber {
         mtime,
         ukuran: meta.len(),
+        karsa_versi: VERSI_KARSA.to_string(),
+        snapshot_schema: SNAPSHOT_SCHEMA,
     })
 }
 
@@ -187,25 +244,46 @@ pub fn simpan_jejak(berkas: &Path, jejak: &JejakSumber) {
     }
 }
 
-/// Apakah perlu membuat snapshot baru?
-///
-/// `true` bila snapshot belum ada, atau ciri `arkas.db` berbeda dari jejak
-/// terakhir. Snapshot lama tetap dipertahankan saat `false`.
-pub fn perlu_snapshot(snapshot: &Path, berkas_jejak: &Path) -> bool {
-    perlu_snapshot_dari(lokasi_arkas().as_deref(), snapshot, berkas_jejak)
+/// Alasan keputusan membuat snapshot: snapshot belum ada, `arkas.db` berubah,
+/// versi KARSA berubah, format snapshot berubah, atau jejak tidak dipercaya.
+/// Dipakai peluncur untuk mencatat log yang mudah dibaca teknisi.
+pub fn alasan_perlu_snapshot(snapshot: &Path, berkas_jejak: &Path) -> AlasanSnapshot {
+    alasan_perlu_snapshot_dari(lokasi_arkas().as_deref(), snapshot, berkas_jejak)
 }
 
-/// Seperti [`perlu_snapshot`], tetapi sumbernya ditentukan pemanggil (untuk uji).
-pub fn perlu_snapshot_dari(sumber: Option<&Path>, snapshot: &Path, berkas_jejak: &Path) -> bool {
+/// Sumber snapshot ditentukan pemanggil (dipakai uji), mengembalikan alasannya.
+pub fn alasan_perlu_snapshot_dari(
+    sumber: Option<&Path>,
+    snapshot: &Path,
+    berkas_jejak: &Path,
+) -> AlasanSnapshot {
     if !snapshot.is_file() {
-        return true;
+        return AlasanSnapshot::SnapshotBelumAda;
     }
-    let sekarang = sumber.and_then(ciri_berkas);
-    match (sekarang, jejak_tersimpan(berkas_jejak)) {
-        (Some(sekarang), Some(lama)) => sekarang != lama,
-        // ARKAS tidak ada / jejak belum tercatat: biarkan snapshot yang ada.
-        _ => false,
+
+    // Bila ARKAS tidak terpasang, snapshot lama tetap dipakai: tidak ada
+    // sumber yang bisa dipakai untuk membuat penggantinya.
+    let Some(sekarang) = sumber.and_then(ciri_berkas) else {
+        return AlasanSnapshot::TidakPerlu;
+    };
+
+    let Some(lama) = jejak_tersimpan(berkas_jejak) else {
+        // Jejak hilang/rusak tidak bisa dipakai untuk membuktikan bahwa
+        // snapshot lama cocok dengan versi KARSA saat ini.
+        return AlasanSnapshot::JejakTidakDikenal;
+    };
+
+    if lama.mtime != sekarang.mtime || lama.ukuran != sekarang.ukuran {
+        return AlasanSnapshot::SumberBerubah;
     }
+    if lama.karsa_versi.is_empty() || lama.karsa_versi != sekarang.karsa_versi {
+        return AlasanSnapshot::VersiKarsaBerubah;
+    }
+    if lama.snapshot_schema == 0 || lama.snapshot_schema != sekarang.snapshot_schema {
+        return AlasanSnapshot::SkemaBerubah;
+    }
+
+    AlasanSnapshot::TidakPerlu
 }
 
 /// Buat snapshot memakai password yang tertanam di binary.
@@ -731,7 +809,8 @@ mod tests {
         let snapshot = dir.path().join("arkas-snapshot.sqlite");
         let berkas_jejak = dir.path().join("arkas-sumber.json");
         let cek = |berkas_jejak: &Path| {
-            perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, berkas_jejak)
+            alasan_perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, berkas_jejak)
+                .perlu_dibuat()
         };
 
         // Belum ada snapshot -> wajib dibuat.
@@ -739,22 +818,138 @@ mod tests {
 
         fs::write(&sumber, b"isi-awal").expect("tulis");
         fs::write(&snapshot, b"snapshot").expect("tulis snapshot");
-        // Snapshot ada tetapi jejak belum tercatat -> jangan buang snapshot lama.
-        assert!(!cek(&berkas_jejak));
+        // Snapshot ada tetapi jejaknya tidak dikenal -> harus dibuat ulang
+        // agar versi/skema KARSA saat ini bisa dipastikan.
+        assert!(cek(&berkas_jejak));
+        assert_eq!(
+            alasan_perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, &berkas_jejak),
+            AlasanSnapshot::JejakTidakDikenal
+        );
 
         let awal = ciri_berkas(&sumber).expect("ciri");
         simpan_jejak(&berkas_jejak, &awal);
         assert!(!cek(&berkas_jejak));
+        assert_eq!(
+            alasan_perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, &berkas_jejak),
+            AlasanSnapshot::TidakPerlu
+        );
 
         // Berkas berubah ukuran -> perlu snapshot baru.
         fs::write(&sumber, b"isi-yang-lebih-panjang").expect("tulis ulang");
         assert!(cek(&berkas_jejak));
+        assert_eq!(
+            alasan_perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, &berkas_jejak),
+            AlasanSnapshot::SumberBerubah
+        );
 
-        // Jejak rusak tidak boleh membuat aplikasi panik / menghapus snapshot.
+        // Jejak rusak tidak boleh membuat aplikasi panik; snapshot dibuat ulang
+        // dari sumber yang masih ada.
         fs::write(&berkas_jejak, b"{bukan json").expect("rusak");
-        assert!(!cek(&berkas_jejak));
+        assert!(cek(&berkas_jejak));
 
         // ARKAS tidak terpasang -> snapshot yang ada dipertahankan.
-        assert!(!perlu_snapshot_dari(None, &snapshot, &berkas_jejak));
+        assert_eq!(
+            alasan_perlu_snapshot_dari(None, &snapshot, &berkas_jejak),
+            AlasanSnapshot::TidakPerlu
+        );
+        assert!(!alasan_perlu_snapshot_dari(None, &snapshot, &berkas_jejak).perlu_dibuat());
+    }
+
+    fn tulis_jejak_mentah(berkas: &Path, isi: &str) {
+        if let Some(induk) = berkas.parent() {
+            fs::create_dir_all(induk).expect("folder jejak");
+        }
+        fs::write(berkas, isi).expect("tulis jejak");
+    }
+
+    #[test]
+    fn jejak_lama_tanpa_versi_diubah_dan_memaksa_snapshot_baru() {
+        let dir = tempdir().expect("tempdir");
+        let sumber = dir.path().join("arkas.db");
+        let snapshot = dir.path().join("arkas-snapshot.sqlite");
+        let berkas_jejak = dir.path().join("arkas-sumber.json");
+
+        fs::write(&sumber, b"isi-yang-sama").expect("tulis sumber");
+        fs::write(&snapshot, b"snapshot").expect("tulis snapshot");
+        let awal = ciri_berkas(&sumber).expect("ciri");
+
+        // Bentuk jejak sebelum fitur ini hanya berisi mtime + ukuran.
+        let lama = format!(
+            "{{\"mtime\":{},\"ukuran\":{}}}",
+            awal.mtime, awal.ukuran
+        );
+        tulis_jejak_mentah(&berkas_jejak, &lama);
+
+        let lama_dibaca = jejak_tersimpan(&berkas_jejak).expect("jejak lama tetap terbaca");
+        assert!(lama_dibaca.karsa_versi.is_empty());
+        assert_eq!(lama_dibaca.snapshot_schema, 0);
+
+        assert_eq!(
+            alasan_perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, &berkas_jejak),
+            AlasanSnapshot::VersiKarsaBerubah
+        );
+        assert!(alasan_perlu_snapshot_dari(
+            Some(sumber.as_path()),
+            &snapshot,
+            &berkas_jejak
+        )
+        .perlu_dibuat());
+    }
+
+    #[test]
+    fn perubahan_versi_karsa_memaksa_snapshot_walaupun_arkas_tidak_berubah() {
+        let dir = tempdir().expect("tempdir");
+        let sumber = dir.path().join("arkas.db");
+        let snapshot = dir.path().join("arkas-snapshot.sqlite");
+        let berkas_jejak = dir.path().join("arkas-sumber.json");
+
+        fs::write(&sumber, b"isi-yang-sama").expect("tulis sumber");
+        fs::write(&snapshot, b"snapshot").expect("tulis snapshot");
+        let awal = ciri_berkas(&sumber).expect("ciri");
+
+        let jejak_lama = JejakSumber {
+            mtime: awal.mtime,
+            ukuran: awal.ukuran,
+            karsa_versi: "1.9.2".to_string(),
+            snapshot_schema: SNAPSHOT_SCHEMA,
+        };
+        simpan_jejak(&berkas_jejak, &jejak_lama);
+
+        assert_eq!(
+            alasan_perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, &berkas_jejak),
+            AlasanSnapshot::VersiKarsaBerubah
+        );
+
+        simpan_jejak(&berkas_jejak, &awal);
+        assert_eq!(
+            alasan_perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, &berkas_jejak),
+            AlasanSnapshot::TidakPerlu
+        );
+    }
+
+    #[test]
+    fn perubahan_format_snapshot_memaksa_pembuatan_ulang() {
+        let dir = tempdir().expect("tempdir");
+        let sumber = dir.path().join("arkas.db");
+        let snapshot = dir.path().join("arkas-snapshot.sqlite");
+        let berkas_jejak = dir.path().join("arkas-sumber.json");
+
+        fs::write(&sumber, b"isi-yang-sama").expect("tulis sumber");
+        fs::write(&snapshot, b"snapshot").expect("tulis snapshot");
+        let awal = ciri_berkas(&sumber).expect("ciri");
+
+        let jejak_lama = JejakSumber {
+            mtime: awal.mtime,
+            ukuran: awal.ukuran,
+            karsa_versi: VERSI_KARSA.to_string(),
+            snapshot_schema: SNAPSHOT_SCHEMA.saturating_sub(1),
+        };
+        simpan_jejak(&berkas_jejak, &jejak_lama);
+
+        assert_eq!(
+            alasan_perlu_snapshot_dari(Some(sumber.as_path()), &snapshot, &berkas_jejak),
+            AlasanSnapshot::SkemaBerubah
+        );
+        assert_eq!(AlasanSnapshot::SkemaBerubah.to_string(), "format snapshot berubah");
     }
 }
